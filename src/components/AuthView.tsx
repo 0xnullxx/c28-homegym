@@ -13,6 +13,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [weeklyGoal, setWeeklyGoal] = useState(3);
+  const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -22,10 +23,15 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
     setBusy(true);
     try {
       if (mode === 'register') {
-        const { user } = await api.register({ email, username, password, weekly_goal: weeklyGoal });
+        const { user } = await api.register({
+          email,
+          username,
+          password,
+          weekly_goal: weeklyGoal,
+        });
         onAuthenticated(user);
       } else {
-        const { user } = await api.login({ email, password });
+        const { user } = await api.login({ email, password, remember_me: rememberMe });
         onAuthenticated(user);
       }
     } catch (err) {
@@ -151,6 +157,18 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
                 />
               </div>
             </div>
+
+            {mode === 'login' && (
+              <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-on-surface-variant select-none">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="h-4 w-4 rounded border-outline bg-surface text-primary focus:ring-primary"
+                />
+                <span>Rester connecté (30 jours sur athlète · 4h admin · 24h coach)</span>
+              </label>
+            )}
 
             {mode === 'register' && (
               <div>

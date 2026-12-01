@@ -1,7 +1,7 @@
 import React from 'react';
-import { BarChart3, Calculator, Dumbbell } from 'lucide-react';
+import { BarChart3, Calculator, Dumbbell, Trophy } from 'lucide-react';
 
-export type TabId = 'workouts' | 'calculator' | 'stats' | 'settings' | 'profile';
+export type TabId = 'workouts' | 'calculator' | 'stats' | 'ranks' | 'settings' | 'profile';
 
 interface BottomNavProps {
   activeTab: TabId;
@@ -14,6 +14,7 @@ const TABS: Array<{ id: Exclude<TabId, 'settings' | 'profile'>; label: string; i
   { id: 'workouts', label: 'Séances', icon: Dumbbell },
   { id: 'calculator', label: 'Calculateur', icon: Calculator },
   { id: 'stats', label: 'Stats', icon: BarChart3 },
+  { id: 'ranks', label: 'Rangs', icon: Trophy },
 ];
 
 export const BottomNav: React.FC<BottomNavProps> = ({
@@ -27,7 +28,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
       aria-label="Navigation principale"
       className="safe-bottom fixed inset-x-0 bottom-0 z-40 border-t border-outline bg-surface-container"
     >
-      <div className="mx-auto grid max-w-md grid-cols-3 gap-2 px-4 py-2">
+      <div className="mx-auto grid max-w-md grid-cols-4 gap-1 px-3 py-2">
         {TABS.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;

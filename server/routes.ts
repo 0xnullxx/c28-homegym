@@ -1,15 +1,22 @@
 import { Router } from 'express';
 import { db, resetUserDataToDefaults, seedSampleWorkoutsForUser, seedUserDefaults } from './db.js';
 import {
+  clearAllUserSessions,
   clearSession,
   createSession,
+  generateCoachCode,
   getSafeUserById,
   hashPassword,
   requireAuth,
+  requireRole,
   resolveSessionUser,
   verifyPassword,
   type AuthedRequest,
+  type UserRole,
 } from './auth.js';
+import { computeLeaderboard, computeUserRank } from './scoring.js';
+import { answerCoachQuestion, buildCoachInsights, type CoachChatMessage } from './coach.js';
+import { adminRouter, getAnnouncement } from './admin.js';
 
 export const apiRouter = Router();
 
@@ -29,11 +36,12 @@ apiRouter.get('/auth/me', (req: AuthedRequest, res) => {
 });
 
 apiRouter.post('/auth/register', (req, res) => {
-  const { email, username, password, weekly_goal = 3 } = req.body as {
+  const { email, username, password, weekly_goal = 3, role = 'user' } = req.body as {
     email?: string;
     username?: string;
     password?: string;
     weekly_goal?: number;
+    role?: string;
   };
 
   const cleanEmail = (email || '').trim().toLowerCase();
@@ -63,36 +71,51 @@ apiRouter.post('/auth/register', (req, res) => {
   const createdAt = new Date().toISOString();
   const goal = Math.min(7, Math.max(1, Number(weekly_goal) || 3));
 
+  const userCount = (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c;
+  // First account ever becomes admin; all subsequent public signups start as 'user' (admin promotes coaches)
+  const assignedRole: UserRole = userCount === 0 ? 'admin' : 'user';
+
   const info = db
     .prepare(
-      `INSERT INTO users (email, username, password_hash, weekly_goal, created_at)
-       VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO users (email, username, password_hash, role, weekly_goal, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
     )
-    .run(cleanEmail, cleanName, passwordHash, goal, createdAt);
+    .run(cleanEmail, cleanName, passwordHash, assignedRole, goal, createdAt);
 
   const userId = Number(info.lastInsertRowid);
+  if (assignedRole === 'admin') {
+    db.prepare('UPDATE users SET coach_code = ? WHERE id = ?').run(generateCoachCode(userId), userId);
+  }
   seedUserDefaults(userId);
-  createSession(userId, res);
+  createSession(userId, res, assignedRole, true);
 
   const user = getSafeUserById(userId);
   res.status(201).json({ user });
 });
 
 apiRouter.post('/auth/login', (req, res) => {
-  const { email, password } = req.body as { email?: string; password?: string };
+  const { email, password, remember_me = true } = req.body as {
+    email?: string;
+    password?: string;
+    remember_me?: boolean;
+  };
   const cleanEmail = (email || '').trim().toLowerCase();
   const rawPass = password || '';
 
   const row = db
-    .prepare('SELECT id, password_hash FROM users WHERE email = ?')
-    .get(cleanEmail) as { id: number; password_hash: string } | undefined;
+    .prepare('SELECT id, role, password_hash, is_suspended FROM users WHERE email = ?')
+    .get(cleanEmail) as { id: number; role: UserRole; password_hash: string; is_suspended: number } | undefined;
 
   if (!row || !verifyPassword(rawPass, row.password_hash)) {
     res.status(401).json({ error: 'Email ou mot de passe incorrect' });
     return;
   }
+  if (row.is_suspended) {
+    res.status(403).json({ error: 'Ce compte est suspendu. Contactez un administrateur.' });
+    return;
+  }
 
-  createSession(row.id, res);
+  createSession(row.id, res, row.role, Boolean(remember_me));
   const user = getSafeUserById(row.id);
   res.json({ user });
 });
@@ -102,23 +125,39 @@ apiRouter.post('/auth/logout', (req: AuthedRequest, res) => {
   res.json({ ok: true });
 });
 
+apiRouter.post('/auth/logout-all', requireAuth, (req: AuthedRequest, res) => {
+  clearAllUserSessions(req.user!.id, res);
+  res.json({ ok: true });
+});
+
 // --- All routes below require authentication ---
 apiRouter.use(requireAuth);
 
 // --- Profile ---
 apiRouter.put('/profile', (req: AuthedRequest, res) => {
   const userId = req.user!.id;
-  const { username, email, weekly_goal, body_weight, experience_level, avatar_color } = req.body as {
+  const { username, email, weekly_goal, body_weight, experience_level, avatar_color, leaderboard_opt_in } = req.body as {
     username?: string;
     email?: string;
     weekly_goal?: number;
     body_weight?: number | null;
     experience_level?: string;
     avatar_color?: string;
+    leaderboard_opt_in?: number | boolean;
   };
 
   const cleanEmail = email !== undefined ? email.trim().toLowerCase() : undefined;
   const cleanName = username !== undefined ? username.trim() : undefined;
+  const optInVal =
+    leaderboard_opt_in === undefined
+      ? null
+      : typeof leaderboard_opt_in === 'boolean'
+        ? leaderboard_opt_in
+          ? 1
+          : 0
+        : Number(leaderboard_opt_in)
+          ? 1
+          : 0;
 
   if (cleanEmail !== undefined && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
     res.status(400).json({ error: 'Adresse email invalide' });
@@ -137,7 +176,8 @@ apiRouter.put('/profile', (req: AuthedRequest, res) => {
            weekly_goal = COALESCE(?, weekly_goal),
            body_weight = ?,
            experience_level = COALESCE(?, experience_level),
-           avatar_color = COALESCE(?, avatar_color)
+           avatar_color = COALESCE(?, avatar_color),
+           leaderboard_opt_in = COALESCE(?, leaderboard_opt_in)
        WHERE id = ?`
     ).run(
       cleanName ?? null,
@@ -146,6 +186,7 @@ apiRouter.put('/profile', (req: AuthedRequest, res) => {
       body_weight === undefined ? req.user!.body_weight : body_weight === null || body_weight === ('' as unknown) ? null : Number(body_weight),
       experience_level ?? null,
       avatar_color ?? null,
+      optInVal,
       userId
     );
     const updated = getSafeUserById(userId);
@@ -1109,4 +1150,391 @@ apiRouter.post('/backup/import', (req: AuthedRequest, res) => {
 apiRouter.post('/backup/reset', (req: AuthedRequest, res) => {
   resetUserDataToDefaults(req.user!.id);
   res.json({ ok: true });
+});
+
+// --- Athlete <-> Coach link ---
+apiRouter.get('/profile/my-coach', (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const link = db
+    .prepare(
+      `SELECT u.id, u.username, u.email, u.avatar_color, u.coach_code, ca.created_at as linked_at
+       FROM coach_athletes ca
+       JOIN users u ON u.id = ca.coach_id
+       WHERE ca.athlete_id = ?
+       ORDER BY ca.created_at DESC LIMIT 1`
+    )
+    .get(userId) as Record<string, unknown> | undefined;
+
+  if (!link) {
+    res.json({ coach: null, feedback: [] });
+    return;
+  }
+
+  const feedback = db
+    .prepare(
+      `SELECT cf.id, cf.message, cf.created_at, u.username as coach_name
+       FROM coach_feedback cf
+       JOIN users u ON u.id = cf.coach_id
+       WHERE cf.athlete_id = ?
+       ORDER BY cf.created_at DESC LIMIT 10`
+    )
+    .all(userId);
+
+  res.json({ coach: link, feedback });
+});
+
+apiRouter.post('/profile/join-coach', (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const code = String(req.body?.coach_code || '').replace(/\s+/g, '').toUpperCase();
+  if (!code) {
+    res.status(400).json({ error: 'Code coach requis' });
+    return;
+  }
+  const coach = db
+    .prepare("SELECT id, username FROM users WHERE UPPER(REPLACE(coach_code, ' ', '')) = ? AND role IN ('coach', 'admin')")
+    .get(code) as { id: number; username: string } | undefined;
+
+  if (!coach) {
+    res.status(404).json({ error: 'Aucun coach trouvé avec ce code' });
+    return;
+  }
+  if (coach.id === userId) {
+    res.status(400).json({ error: 'Vous ne pouvez pas rejoindre votre propre espace coach' });
+    return;
+  }
+
+  db.prepare(
+    `INSERT OR REPLACE INTO coach_athletes (coach_id, athlete_id, status, created_at)
+     VALUES (?, ?, 'active', ?)`
+  ).run(coach.id, userId, new Date().toISOString());
+
+  res.json({ ok: true, coach_name: coach.username });
+});
+
+// --- Coach Space APIs (coach & admin) ---
+apiRouter.get('/coach-space/overview', requireRole('coach', 'admin'), (req: AuthedRequest, res) => {
+  const coachId = req.user!.id;
+  let coachCode = req.user!.coach_code;
+  if (!coachCode) {
+    coachCode = generateCoachCode(coachId);
+    db.prepare('UPDATE users SET coach_code = ? WHERE id = ?').run(coachCode, coachId);
+  }
+
+  const athletes = db
+    .prepare(
+      `SELECT u.id, u.username, u.email, u.avatar_color, u.experience_level, u.weekly_goal, u.body_weight, ca.created_at as linked_at
+       FROM coach_athletes ca
+       JOIN users u ON u.id = ca.athlete_id
+       WHERE ca.coach_id = ?
+       ORDER BY ca.created_at DESC`
+    )
+    .all(coachId) as Array<{
+      id: number;
+      username: string;
+      email: string;
+      avatar_color: string;
+      experience_level: string;
+      weekly_goal: number;
+      body_weight: number | null;
+      linked_at: string;
+    }>;
+
+  const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+
+  const enriched = athletes.map((a) => {
+    const rank = computeUserRank(a.id);
+    const agg = db
+      .prepare(
+        `SELECT COUNT(*) as total_sessions,
+                COALESCE(SUM(total_tonnage), 0) as total_tonnage,
+                MAX(finished_at) as last_session_at
+         FROM sessions WHERE user_id = ? AND finished_at IS NOT NULL`
+      )
+      .get(a.id) as { total_sessions: number; total_tonnage: number; last_session_at: string | null };
+
+    const weekly = (
+      db
+        .prepare('SELECT COUNT(*) as c FROM sessions WHERE user_id = ? AND finished_at IS NOT NULL AND started_at >= ?')
+        .get(a.id, sevenDaysAgo) as { c: number }
+    ).c;
+
+    const workoutsCount = (
+      db.prepare('SELECT COUNT(*) as c FROM workouts WHERE user_id = ?').get(a.id) as { c: number }
+    ).c;
+
+    return {
+      ...a,
+      tier_label: rank.tier_label,
+      tier_color: rank.tier_color,
+      total_score: rank.total_score,
+      weekly_sessions: weekly,
+      total_sessions: agg.total_sessions,
+      total_tonnage: Math.round(agg.total_tonnage),
+      last_session_at: agg.last_session_at,
+      workouts_count: workoutsCount,
+    };
+  });
+
+  res.json({
+    coach_code: coachCode,
+    athletes_count: enriched.length,
+    athletes: enriched,
+  });
+});
+
+apiRouter.get('/coach-space/athletes/:athleteId', requireRole('coach', 'admin'), (req: AuthedRequest, res) => {
+  const coachId = req.user!.id;
+  const athleteId = Number(req.params.athleteId);
+  const link = db
+    .prepare('SELECT id FROM coach_athletes WHERE coach_id = ? AND athlete_id = ?')
+    .get(coachId, athleteId);
+  if (!link && req.user!.role !== 'admin') {
+    res.status(403).json({ error: 'Élève non rattaché à votre espace coach' });
+    return;
+  }
+
+  const athlete = getSafeUserById(athleteId);
+  if (!athlete) {
+    res.status(404).json({ error: 'Élève introuvable' });
+    return;
+  }
+
+  const rank = computeUserRank(athleteId);
+  const recentSessions = db
+    .prepare(
+      `SELECT id, workout_name, started_at, finished_at, duration_seconds, avg_rest_seconds, total_tonnage
+       FROM sessions WHERE user_id = ? AND finished_at IS NOT NULL
+       ORDER BY started_at DESC LIMIT 8`
+    )
+    .all(athleteId);
+
+  const workoutsRaw = db
+    .prepare('SELECT id, name, subtitle, sort_order FROM workouts WHERE user_id = ? ORDER BY sort_order ASC, id ASC')
+    .all(athleteId) as Array<Record<string, unknown>>;
+
+  const allExercises = db
+    .prepare(
+      `SELECT we.* FROM workout_exercises we
+       JOIN workouts w ON w.id = we.workout_id
+       WHERE w.user_id = ?
+       ORDER BY we.sort_order ASC, we.id ASC`
+    )
+    .all(athleteId) as Array<Record<string, unknown>>;
+
+  const workouts = workoutsRaw.map((w) => ({
+    ...w,
+    exercises: allExercises.filter((ex) => ex.workout_id === w.id),
+  }));
+
+  const equipmentRows = db
+    .prepare(
+      `SELECT id, name, type, empty_weight, max_weight_warning, max_weight_danger, max_weight_per_side, allowed_plates, notes
+       FROM equipment WHERE user_id = ? ORDER BY row_id ASC`
+    )
+    .all(athleteId) as Array<Record<string, unknown>>;
+  const equipment = equipmentRows.map((r) => ({
+    ...r,
+    allowed_plates: r.allowed_plates ? JSON.parse(String(r.allowed_plates)) : null,
+  }));
+
+  const plates = db
+    .prepare('SELECT id, weight, quantity, color FROM plates WHERE user_id = ? ORDER BY weight DESC')
+    .all(athleteId);
+
+  const feedback = db
+    .prepare(
+      `SELECT id, message, created_at FROM coach_feedback
+       WHERE coach_id = ? AND athlete_id = ?
+       ORDER BY created_at DESC LIMIT 15`
+    )
+    .all(coachId, athleteId);
+
+  res.json({ athlete, rank, equipment, plates, recent_sessions: recentSessions, workouts, feedback });
+});
+
+apiRouter.post('/coach-space/athletes/:athleteId/feedback', requireRole('coach', 'admin'), (req: AuthedRequest, res) => {
+  const coachId = req.user!.id;
+  const athleteId = Number(req.params.athleteId);
+  const message = String(req.body?.message || '').trim();
+  if (!message) {
+    res.status(400).json({ error: 'Message requis' });
+    return;
+  }
+  const info = db
+    .prepare('INSERT INTO coach_feedback (coach_id, athlete_id, message, created_at) VALUES (?, ?, ?, ?)')
+    .run(coachId, athleteId, message, new Date().toISOString());
+  const created = db.prepare('SELECT id, message, created_at FROM coach_feedback WHERE id = ?').get(info.lastInsertRowid);
+  res.status(201).json(created);
+});
+
+apiRouter.post('/coach-space/athletes/:athleteId/workouts', requireRole('coach', 'admin'), (req: AuthedRequest, res) => {
+  const coachId = req.user!.id;
+  const athleteId = Number(req.params.athleteId);
+  const link = db
+    .prepare('SELECT id FROM coach_athletes WHERE coach_id = ? AND athlete_id = ?')
+    .get(coachId, athleteId);
+  if (!link && req.user!.role !== 'admin') {
+    res.status(403).json({ error: 'Élève non rattaché à votre espace coach' });
+    return;
+  }
+  const { name, subtitle = 'Assignée par votre coach' } = req.body as { name?: string; subtitle?: string };
+  if (!name?.trim()) {
+    res.status(400).json({ error: 'Nom de séance requis' });
+    return;
+  }
+  const maxOrder = (
+    db.prepare('SELECT COALESCE(MAX(sort_order), 0) as m FROM workouts WHERE user_id = ?').get(athleteId) as { m: number }
+  ).m;
+  const info = db
+    .prepare('INSERT INTO workouts (user_id, name, subtitle, sort_order) VALUES (?, ?, ?, ?)')
+    .run(athleteId, name.trim(), subtitle.trim(), maxOrder + 1);
+  const created = db
+    .prepare('SELECT id, name, subtitle, sort_order FROM workouts WHERE id = ?')
+    .get(info.lastInsertRowid) as Record<string, unknown>;
+  res.status(201).json({ ...created, exercises: [] });
+});
+
+apiRouter.delete('/coach-space/athletes/:athleteId/workouts/:workoutId', requireRole('coach', 'admin'), (req: AuthedRequest, res) => {
+  const coachId = req.user!.id;
+  const athleteId = Number(req.params.athleteId);
+  const workoutId = Number(req.params.workoutId);
+  const link = db
+    .prepare('SELECT id FROM coach_athletes WHERE coach_id = ? AND athlete_id = ?')
+    .get(coachId, athleteId);
+  if (!link && req.user!.role !== 'admin') {
+    res.status(403).json({ error: 'Élève non rattaché à votre espace coach' });
+    return;
+  }
+  db.prepare('DELETE FROM workouts WHERE id = ? AND user_id = ?').run(workoutId, athleteId);
+  res.json({ ok: true });
+});
+
+apiRouter.post('/coach-space/athletes/:athleteId/workouts/:workoutId/exercises', requireRole('coach', 'admin'), (req: AuthedRequest, res) => {
+  const coachId = req.user!.id;
+  const athleteId = Number(req.params.athleteId);
+  const workoutId = Number(req.params.workoutId);
+  const link = db
+    .prepare('SELECT id FROM coach_athletes WHERE coach_id = ? AND athlete_id = ?')
+    .get(coachId, athleteId);
+  if (!link && req.user!.role !== 'admin') {
+    res.status(403).json({ error: 'Élève non rattaché à votre espace coach' });
+    return;
+  }
+  const ownedWorkout = db
+    .prepare('SELECT id FROM workouts WHERE id = ? AND user_id = ?')
+    .get(workoutId, athleteId);
+  if (!ownedWorkout) {
+    res.status(404).json({ error: 'Séance introuvable pour cet élève' });
+    return;
+  }
+  const {
+    name,
+    equipment_type = 'barbell',
+    sets_count = 3,
+    rep_min = 8,
+    rep_max = 12,
+    rep_unit = 'reps',
+    target_rest_seconds = 90,
+    default_weight = 10,
+  } = req.body;
+  if (!name?.trim()) {
+    res.status(400).json({ error: "Nom d'exercice requis" });
+    return;
+  }
+  const maxOrder = (
+    db.prepare('SELECT COALESCE(MAX(sort_order), 0) as m FROM workout_exercises WHERE workout_id = ?').get(workoutId) as {
+      m: number;
+    }
+  ).m;
+  const info = db
+    .prepare(
+      `INSERT INTO workout_exercises (
+        workout_id, name, equipment_type, sets_count, rep_min, rep_max, rep_unit,
+        target_rest_seconds, default_weight, sort_order
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      workoutId,
+      name.trim(),
+      equipment_type,
+      Number(sets_count),
+      Number(rep_min),
+      Number(rep_max),
+      rep_unit,
+      Number(target_rest_seconds),
+      Number(default_weight),
+      maxOrder + 1
+    );
+  const created = db.prepare('SELECT * FROM workout_exercises WHERE id = ?').get(info.lastInsertRowid);
+  res.status(201).json(created);
+});
+
+apiRouter.delete('/coach-space/athletes/:athleteId/exercises/:exerciseId', requireRole('coach', 'admin'), (req: AuthedRequest, res) => {
+  const coachId = req.user!.id;
+  const athleteId = Number(req.params.athleteId);
+  const exerciseId = Number(req.params.exerciseId);
+  const link = db
+    .prepare('SELECT id FROM coach_athletes WHERE coach_id = ? AND athlete_id = ?')
+    .get(coachId, athleteId);
+  if (!link && req.user!.role !== 'admin') {
+    res.status(403).json({ error: 'Élève non rattaché à votre espace coach' });
+    return;
+  }
+  db.prepare(
+    `DELETE FROM workout_exercises
+     WHERE id = ? AND workout_id IN (SELECT id FROM workouts WHERE user_id = ?)`
+  ).run(exerciseId, athleteId);
+  res.json({ ok: true });
+});
+
+apiRouter.delete('/coach-space/athletes/:athleteId', requireRole('coach', 'admin'), (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM coach_athletes WHERE coach_id = ? AND athlete_id = ?').run(
+    req.user!.id,
+    Number(req.params.athleteId)
+  );
+  res.json({ ok: true });
+});
+
+// --- Global Announcement (any authenticated user) ---
+apiRouter.get('/announcement', (_req: AuthedRequest, res) => {
+  res.json(getAnnouncement());
+});
+
+// --- Admin APIs (mounted from server/admin.ts) ---
+apiRouter.use('/admin', adminRouter);
+
+// --- Ranks & Leaderboard ---
+apiRouter.get('/ranks/me', (req: AuthedRequest, res) => {
+  res.json(computeUserRank(req.user!.id));
+});
+
+apiRouter.get('/ranks/leaderboard', (req: AuthedRequest, res) => {
+  res.json(computeLeaderboard(req.user!.id));
+});
+
+// --- Coach IA ---
+apiRouter.get('/coach/insights', (req: AuthedRequest, res) => {
+  res.json(buildCoachInsights(req.user!.id));
+});
+
+apiRouter.post('/coach/chat', async (req: AuthedRequest, res) => {
+  const { message, history } = req.body as {
+    message?: string;
+    history?: CoachChatMessage[];
+  };
+  if (typeof message !== 'string' || !message.trim()) {
+    res.status(400).json({ error: 'Message requis' });
+    return;
+  }
+  const safeHistory = Array.isArray(history)
+    ? history.filter(
+        (m): m is CoachChatMessage =>
+          Boolean(m) &&
+          (m.role === 'user' || m.role === 'assistant') &&
+          typeof m.content === 'string'
+      )
+    : undefined;
+
+  const result = await answerCoachQuestion(req.user!.id, message, safeHistory);
+  res.json(result);
 });

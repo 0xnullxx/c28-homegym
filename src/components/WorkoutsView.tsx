@@ -9,6 +9,7 @@ import {
   Dumbbell,
   Edit3,
   Flame,
+  MessageSquare,
   Play,
   Plus,
   SkipForward,
@@ -17,9 +18,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { CalculatorMode, EquipmentType, Session, Workout, WorkoutExercise } from '../types';
+import type { CalculatorMode, EquipmentType, MyCoachInfo, Session, Workout, WorkoutExercise } from '../types';
 import { api } from '../lib/api';
-import { equipmentLabel, formatDuration, formatKg, formatRestShort } from '../lib/format';
+import { equipmentLabel, formatDateFr, formatDuration, formatKg, formatRestShort } from '../lib/format';
 
 export interface ActiveRestTimer {
   startedAt: number;
@@ -31,6 +32,7 @@ interface WorkoutsViewProps {
   workouts: Workout[];
   activeSession: Session | null;
   restTimer: ActiveRestTimer | null;
+  myCoach?: MyCoachInfo | null;
   onRefreshWorkouts: () => Promise<void>;
   onSessionChange: (session: Session | null) => void;
   onRestTimerChange: (timer: ActiveRestTimer | null) => void;
@@ -54,6 +56,7 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
   workouts,
   activeSession,
   restTimer,
+  myCoach,
   onRefreshWorkouts,
   onSessionChange,
   onRestTimerChange,
@@ -62,6 +65,7 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
 }) => {
   const [selectedWorkoutId, setSelectedWorkoutId] = useState<number | null>(workouts[0]?.id ?? null);
   const [editMode, setEditMode] = useState(false);
+  const [showAllCoachMsgs, setShowAllCoachMsgs] = useState(false);
   const [showAddExercise, setShowAddExercise] = useState(false);
   const [showAddWorkout, setShowAddWorkout] = useState(false);
   const [workoutForm, setWorkoutForm] = useState({ name: '', subtitle: '' });
@@ -338,6 +342,39 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
 
   return (
     <div className="flex flex-col gap-4 pb-6">
+      {/* Coach Messages Card (visible directly on Mobile PWA & PC) */}
+      {myCoach?.coach && myCoach.feedback.length > 0 && (
+        <section className="rounded-2xl border border-secondary/40 bg-secondary-container/40 p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <MessageSquare className="h-4 w-4 shrink-0 text-secondary" />
+              <span className="font-headline text-xs font-bold tracking-wider text-on-secondary-container uppercase">
+                Consignes de votre coach ({myCoach.coach.username})
+              </span>
+            </div>
+            {myCoach.feedback.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setShowAllCoachMsgs((v) => !v)}
+                className="font-label text-[11px] font-semibold text-secondary hover:underline"
+              >
+                {showAllCoachMsgs ? 'Réduire' : `Voir tout (${myCoach.feedback.length})`}
+              </button>
+            )}
+          </div>
+          <div className="mt-2 space-y-1.5">
+            {(showAllCoachMsgs ? myCoach.feedback : myCoach.feedback.slice(0, 1)).map((fb) => (
+              <div key={fb.id} className="rounded-xl border border-secondary/25 bg-surface/80 px-3 py-2 text-xs">
+                <p className="leading-relaxed text-on-surface">{fb.message}</p>
+                <span className="mt-1 block font-mono text-[10px] text-on-surface-variant">
+                  {formatDateFr(fb.created_at)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* ACTIVE SESSION: Sticky Rest Timer Banner + Compact Session Bar (Stitch design) */}
       {activeSession && (
         <div className="sticky top-[62px] z-20 flex flex-col gap-2 bg-surface pb-1">

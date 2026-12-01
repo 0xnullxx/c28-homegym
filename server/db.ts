@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const dbPath = process.env.DB_PATH || path.join(process.cwd(), 'data', 'muscu.db');
+export const dbPath = process.env.DB_PATH || path.join(process.cwd(), 'data', 'muscu.db');
 const dbDir = path.dirname(dbPath);
 if (!fs.existsSync(dbDir)) {
   fs.mkdirSync(dbDir, { recursive: true });
@@ -42,10 +42,50 @@ export function initDatabase(): void {
       email TEXT NOT NULL UNIQUE COLLATE NOCASE,
       username TEXT NOT NULL,
       password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'user',
+      coach_code TEXT UNIQUE,
       weekly_goal INTEGER NOT NULL DEFAULT 3,
       body_weight REAL,
       experience_level TEXT NOT NULL DEFAULT 'Intermédiaire',
       avatar_color TEXT NOT NULL DEFAULT '#F97316',
+      leaderboard_opt_in INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS coach_athletes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      coach_id INTEGER NOT NULL,
+      athlete_id INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      UNIQUE(coach_id, athlete_id),
+      FOREIGN KEY (coach_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (athlete_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS coach_feedback (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      coach_id INTEGER NOT NULL,
+      athlete_id INTEGER NOT NULL,
+      message TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (coach_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (athlete_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      admin_id INTEGER,
+      admin_name TEXT NOT NULL,
+      action TEXT NOT NULL,
+      target_info TEXT DEFAULT '',
       created_at TEXT NOT NULL
     );
 
@@ -144,6 +184,50 @@ export function initDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_workouts_user ON workouts(user_id);
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
   `);
+
+  // Safe migration for existing databases: ensure leaderboard_opt_in exists on users
+  const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+  if (!userCols.some((c) => c.name === 'leaderboard_opt_in')) {
+    db.exec('ALTER TABLE users ADD COLUMN leaderboard_opt_in INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!userCols.some((c) => c.name === 'role')) {
+    db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'");
+  }
+  if (!userCols.some((c) => c.name === 'coach_code')) {
+    db.exec('ALTER TABLE users ADD COLUMN coach_code TEXT');
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_coach_code ON users(coach_code)');
+  }
+  if (!userCols.some((c) => c.name === 'plan')) {
+    db.exec("ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT 'free'");
+  }
+  if (!userCols.some((c) => c.name === 'is_suspended')) {
+    db.exec('ALTER TABLE users ADD COLUMN is_suspended INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!userCols.some((c) => c.name === 'leaderboard_banned')) {
+    db.exec('ALTER TABLE users ADD COLUMN leaderboard_banned INTEGER NOT NULL DEFAULT 0');
+  }
+
+  // Bootstrap: if users exist and none is admin yet, promote the earliest account to admin
+  const adminCount = (db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin'").get() as { c: number }).c;
+  if (adminCount === 0) {
+    const firstUser = db.prepare('SELECT id FROM users ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined;
+    if (firstUser) {
+      const code = `C28-${String(firstUser.id).padStart(2, '0')}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+      db.prepare("UPDATE users SET role = 'admin', coach_code = COALESCE(coach_code, ?) WHERE id = ?").run(
+        code,
+        firstUser.id
+      );
+    }
+  }
+
+  // Ensure all coaches and admins have a coach_code
+  const coachesWithoutCode = db
+    .prepare("SELECT id FROM users WHERE role IN ('coach', 'admin') AND (coach_code IS NULL OR coach_code = '')")
+    .all() as Array<{ id: number }>;
+  for (const c of coachesWithoutCode) {
+    const code = `C28-${String(c.id).padStart(2, '0')}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+    db.prepare('UPDATE users SET coach_code = ? WHERE id = ?').run(code, c.id);
+  }
 }
 
 export function seedUserDefaults(_userId: number): void {

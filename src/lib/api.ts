@@ -1,10 +1,23 @@
 import type {
+  AdminOverview,
+  AdminUserDetail,
+  AuditLogEntry,
+  CoachAthleteDetail,
+  CoachChatMessage,
+  CoachInsightsResponse,
+  CoachSpaceOverview,
   EquipmentItem,
+  GlobalAnnouncement,
+  LeaderboardEntry,
+  MyCoachInfo,
   PlateItem,
+  RankSummary,
   Session,
   SessionSet,
   StatsOverview,
+  UserPlan,
   UserProfile,
+  UserRole,
   Workout,
   WorkoutExercise,
 } from '../types';
@@ -27,11 +40,18 @@ export const api = {
   getMe: () => request<{ user: UserProfile }>('/api/auth/me'),
   register: (body: { email: string; username: string; password: string; weekly_goal?: number }) =>
     request<{ user: UserProfile }>('/api/auth/register', { method: 'POST', body: JSON.stringify(body) }),
-  login: (body: { email: string; password: string }) =>
+  login: (body: { email: string; password: string; remember_me?: boolean }) =>
     request<{ user: UserProfile }>('/api/auth/login', { method: 'POST', body: JSON.stringify(body) }),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
-  updateProfile: (body: Partial<Pick<UserProfile, 'username' | 'email' | 'weekly_goal' | 'body_weight' | 'experience_level' | 'avatar_color'>>) =>
-    request<{ user: UserProfile }>('/api/profile', { method: 'PUT', body: JSON.stringify(body) }),
+  logoutAll: () => request<{ ok: boolean }>('/api/auth/logout-all', { method: 'POST' }),
+  updateProfile: (
+    body: Partial<
+      Pick<
+        UserProfile,
+        'username' | 'email' | 'weekly_goal' | 'body_weight' | 'experience_level' | 'avatar_color' | 'leaderboard_opt_in'
+      >
+    >
+  ) => request<{ user: UserProfile }>('/api/profile', { method: 'PUT', body: JSON.stringify(body) }),
   changePassword: (body: { current_password: string; new_password: string }) =>
     request<{ ok: boolean }>('/api/profile/password', { method: 'PUT', body: JSON.stringify(body) }),
   deleteAccount: () => request<{ ok: boolean }>('/api/profile', { method: 'DELETE' }),
@@ -85,6 +105,87 @@ export const api = {
   deleteSet: (setId: number) => request<{ ok: boolean }>(`/api/session-sets/${setId}`, { method: 'DELETE' }),
 
   getStats: () => request<StatsOverview>('/api/stats/overview'),
+
+  getMyRank: () => request<RankSummary>('/api/ranks/me'),
+  getLeaderboard: () => request<LeaderboardEntry[]>('/api/ranks/leaderboard'),
+
+  getCoachInsights: () => request<CoachInsightsResponse>('/api/coach/insights'),
+  sendCoachMessage: (body: { message: string; history?: CoachChatMessage[] }) =>
+    request<{ reply: string; mode: 'gemini' | 'local-engine'; suggestions?: string[] }>('/api/coach/chat', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Athlete <-> Coach link
+  getMyCoach: () => request<MyCoachInfo>('/api/profile/my-coach'),
+  joinCoach: (coach_code: string) =>
+    request<{ ok: boolean; coach_name: string }>('/api/profile/join-coach', {
+      method: 'POST',
+      body: JSON.stringify({ coach_code }),
+    }),
+
+  // Coach Space
+  getCoachSpaceOverview: () => request<CoachSpaceOverview>('/api/coach-space/overview'),
+  getCoachAthleteDetail: (athleteId: number) =>
+    request<CoachAthleteDetail>(`/api/coach-space/athletes/${athleteId}`),
+  sendAthleteFeedback: (athleteId: number, message: string) =>
+    request<{ id: number; message: string; created_at: string }>(`/api/coach-space/athletes/${athleteId}/feedback`, {
+      method: 'POST',
+      body: JSON.stringify({ message }),
+    }),
+  assignAthleteWorkout: (athleteId: number, body: { name: string; subtitle?: string }) =>
+    request<Workout>(`/api/coach-space/athletes/${athleteId}/workouts`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteAthleteWorkout: (athleteId: number, workoutId: number) =>
+    request<{ ok: boolean }>(`/api/coach-space/athletes/${athleteId}/workouts/${workoutId}`, { method: 'DELETE' }),
+  addAthleteExercise: (athleteId: number, workoutId: number, body: Partial<WorkoutExercise>) =>
+    request<WorkoutExercise>(`/api/coach-space/athletes/${athleteId}/workouts/${workoutId}/exercises`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteAthleteExercise: (athleteId: number, exerciseId: number) =>
+    request<{ ok: boolean }>(`/api/coach-space/athletes/${athleteId}/exercises/${exerciseId}`, { method: 'DELETE' }),
+  unlinkAthlete: (athleteId: number) =>
+    request<{ ok: boolean }>(`/api/coach-space/athletes/${athleteId}`, { method: 'DELETE' }),
+
+  // Global Announcement
+  getAnnouncement: () => request<GlobalAnnouncement>('/api/announcement'),
+
+  // Admin Panel
+  getAdminOverview: () => request<AdminOverview>('/api/admin/overview'),
+  getAdminUserDetail: (userId: number) => request<AdminUserDetail>(`/api/admin/users/${userId}/detail`),
+  updateUserRole: (userId: number, role: UserRole) =>
+    request<{ user: UserProfile }>(`/api/admin/users/${userId}/role`, {
+      method: 'PUT',
+      body: JSON.stringify({ role }),
+    }),
+  updateUserPlan: (userId: number, plan: UserPlan) =>
+    request<{ user: UserProfile }>(`/api/admin/users/${userId}/plan`, {
+      method: 'PUT',
+      body: JSON.stringify({ plan }),
+    }),
+  updateUserStatus: (userId: number, body: { is_suspended?: boolean; leaderboard_banned?: boolean }) =>
+    request<{ user: UserProfile }>(`/api/admin/users/${userId}/status`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  resetUserPassword: (userId: number) =>
+    request<{ temp_password: string }>(`/api/admin/users/${userId}/reset-password`, { method: 'POST' }),
+  adminDeleteUser: (userId: number) =>
+    request<{ ok: boolean }>(`/api/admin/users/${userId}`, { method: 'DELETE' }),
+  updateAnnouncement: (body: {
+    enabled: boolean;
+    message: string;
+    level: 'info' | 'success' | 'warning';
+    duration_hours?: number | null;
+  }) =>
+    request<GlobalAnnouncement>('/api/admin/announcement', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  getAuditLogs: () => request<AuditLogEntry[]>('/api/admin/audit-logs'),
 
   exportBackup: () => request<unknown>('/api/backup/export'),
   importBackup: (payload: unknown) =>

@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { KeyRound, LogOut, Save, Trash2, UserCheck } from 'lucide-react';
-import type { UserProfile } from '../types';
+import React, { useEffect, useState } from 'react';
+import { KeyRound, Link2, LogOut, MessageSquare, Save, Shield, Trash2, UserCheck } from 'lucide-react';
+import type { MyCoachInfo, UserProfile } from '../types';
 import { api } from '../lib/api';
+import { formatDateFr } from '../lib/format';
 
 interface ProfileViewProps {
   user: UserProfile;
@@ -22,9 +23,48 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ user, onUserUpdated, o
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [coachCodeInput, setCoachCodeInput] = useState('');
+  const [coachStatusMsg, setCoachStatusMsg] = useState<string | null>(null);
+  const [coachErrorMsg, setCoachErrorMsg] = useState<string | null>(null);
+  const [myCoach, setMyCoach] = useState<MyCoachInfo | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api
+      .getMyCoach()
+      .then(setMyCoach)
+      .catch(() => {});
+  }, []);
+
+  const handleJoinCoach = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCoachErrorMsg(null);
+    setCoachStatusMsg(null);
+    if (!coachCodeInput.trim()) {
+      setCoachErrorMsg('Veuillez saisir le code fourni par votre coach.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.joinCoach(coachCodeInput.trim());
+      setCoachCodeInput('');
+      const refreshed = await api.getMyCoach();
+      setMyCoach(refreshed);
+      setCoachStatusMsg(`Rattaché au coach ${res.coach_name} !`);
+    } catch (err) {
+      setCoachErrorMsg(err instanceof Error ? err.message : 'Code coach invalide');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLogoutAll = async () => {
+    if (!window.confirm('Déconnecter toutes vos sessions actives sur tous vos appareils ?')) return;
+    await api.logoutAll();
+    onLoggedOut();
+  };
 
   const showToast = (msg: string, isError = false) => {
     if (isError) {
@@ -129,7 +169,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ user, onUserUpdated, o
             {initials}
           </div>
           <div className="min-w-0">
-            <h2 className="truncate font-headline text-lg font-bold text-on-surface">{user.username}</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="truncate font-headline text-lg font-bold text-on-surface">{user.username}</h2>
+              <span className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary-container px-2 py-0.5 font-label text-[10px] font-bold text-on-primary-container uppercase">
+                <Shield className="h-3 w-3" />
+                {user.role === 'admin' ? 'Admin' : user.role === 'coach' ? 'Coach' : 'Athlète'}
+              </span>
+            </div>
             <p className="truncate font-body text-xs text-on-surface-variant">{user.email}</p>
             <div className="mt-1.5 flex items-center gap-1.5">
               {AVATAR_COLORS.map((c) => (
@@ -243,6 +289,74 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ user, onUserUpdated, o
         </button>
       </form>
 
+      {/* Mon Coach (Join via Coach Code + Consignes) */}
+      <section className="flex flex-col gap-3 rounded-2xl border border-outline bg-surface-container p-4">
+        <h3 className="flex items-center gap-2 font-headline text-sm font-bold tracking-wider text-primary uppercase">
+          <Link2 className="h-4 w-4" />
+          Mon Coach sportif
+        </h3>
+
+        {coachStatusMsg && (
+          <div className="rounded-xl border border-secondary/40 bg-secondary-container px-3 py-2 text-xs font-semibold text-on-secondary-container">
+            {coachStatusMsg}
+          </div>
+        )}
+        {coachErrorMsg && (
+          <div className="rounded-xl border border-error/40 bg-error-container px-3 py-2 text-xs font-semibold text-on-error-container">
+            {coachErrorMsg}
+          </div>
+        )}
+
+        {myCoach?.coach ? (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between rounded-xl border border-secondary/30 bg-secondary-container/40 p-3">
+              <div>
+                <div className="font-title text-sm font-semibold text-on-surface">{myCoach.coach.username}</div>
+                <div className="font-mono text-[11px] text-on-secondary-container">
+                  Code : {myCoach.coach.coach_code}
+                </div>
+              </div>
+              <span className="rounded-full bg-secondary px-2.5 py-1 font-label text-[11px] font-bold text-on-secondary">
+                Suivi actif
+              </span>
+            </div>
+
+            {myCoach.feedback.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5 font-label text-xs font-semibold text-on-surface-variant">
+                  <MessageSquare className="h-3.5 w-3.5 text-primary" />
+                  Dernières consignes de votre coach
+                </div>
+                {myCoach.feedback.map((fb) => (
+                  <div key={fb.id} className="rounded-xl border border-outline bg-surface p-3 text-xs">
+                    <p className="text-on-surface">{fb.message}</p>
+                    <span className="mt-1 block font-mono text-[10px] text-on-surface-variant">
+                      {formatDateFr(fb.created_at)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <form onSubmit={handleJoinCoach} className="flex gap-2">
+            <input
+              value={coachCodeInput}
+              onChange={(e) => setCoachCodeInput(e.target.value)}
+              placeholder="Code coach (ex: C28-01A4F)"
+              className="h-11 flex-1 rounded-xl border border-outline bg-surface px-3 font-mono text-sm text-on-surface uppercase focus:border-primary focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={busy}
+              className="inline-flex h-11 shrink-0 items-center justify-center rounded-xl bg-primary px-4 font-label text-xs font-semibold text-on-primary transition hover:bg-primary-70 active:scale-95"
+            >
+              Rejoindre
+            </button>
+          </form>
+        )}
+      </section>
+
       {/* Change Password Card */}
       <form
         onSubmit={handleChangePassword}
@@ -290,6 +404,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ user, onUserUpdated, o
         >
           <LogOut className="h-4 w-4 text-primary" />
           Se déconnecter
+        </button>
+
+        <button
+          type="button"
+          onClick={handleLogoutAll}
+          className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-outline bg-surface px-4 font-label text-xs font-semibold text-on-surface-variant transition hover:border-primary hover:text-on-surface active:scale-95"
+        >
+          <Shield className="h-4 w-4 text-primary" />
+          Déconnecter tous mes appareils
         </button>
 
         <button

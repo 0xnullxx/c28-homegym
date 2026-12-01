@@ -1,6 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Flame, Settings, WifiOff } from 'lucide-react';
-import type { CalculatorMode, EquipmentItem, PlateItem, Session, StatsOverview, UserProfile, Workout } from './types';
+import { Flame, Megaphone, Monitor, Settings, WifiOff, X } from 'lucide-react';
+import type {
+  CalculatorMode,
+  CoachInsightsResponse,
+  EquipmentItem,
+  GlobalAnnouncement,
+  LeaderboardEntry,
+  MyCoachInfo,
+  PlateItem,
+  RankSummary,
+  Session,
+  StatsOverview,
+  UserProfile,
+  Workout,
+} from './types';
 import { api } from './lib/api';
 import { BottomNav, type TabId } from './components/BottomNav';
 import { CalculatorView } from './components/CalculatorView';
@@ -9,6 +22,12 @@ import { StatsView } from './components/StatsView';
 import { SettingsView } from './components/SettingsView';
 import { AuthView } from './components/AuthView';
 import { ProfileView } from './components/ProfileView';
+import { RanksView } from './components/RanksView';
+import { CoachView } from './components/CoachView';
+import { DesktopShell, type DesktopTabId } from './components/DesktopShell';
+import { DesktopDashboard } from './components/DesktopDashboard';
+import { AdminDashboard } from './components/AdminDashboard';
+import { CoachSpaceDashboard } from './components/CoachSpaceDashboard';
 
 const REST_TIMER_STORAGE_KEY = 'c28_rest_timer';
 
@@ -41,17 +60,51 @@ function playTargetBeep() {
   }
 }
 
+function useIsDesktop(): boolean {
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : false
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const handler = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, []);
+
+  return isDesktop;
+}
+
 export const App: React.FC = () => {
+  const isDesktopViewport = useIsDesktop();
+  const [forceMobilePreview, setForceMobilePreview] = useState(false);
+  const useDesktopLayout = isDesktopViewport && !forceMobilePreview;
+
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
 
-  const [activeTab, setActiveTab] = useState<TabId>('workouts');
+  const [mobileTab, setMobileTab] = useState<TabId>('workouts');
+  const [desktopTab, setDesktopTab] = useState<DesktopTabId>('dashboard');
+
   const [equipment, setEquipment] = useState<EquipmentItem[]>([]);
   const [plates, setPlates] = useState<PlateItem[]>([]);
   const [workouts, setWorkouts] = useState<Workout[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [activeSession, setActiveSession] = useState<Session | null>(null);
   const [stats, setStats] = useState<StatsOverview | null>(null);
+  const [rank, setRank] = useState<RankSummary | null>(null);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [coachInsights, setCoachInsights] = useState<CoachInsightsResponse | null>(null);
+  const [myCoach, setMyCoach] = useState<MyCoachInfo | null>(null);
+  const [announcement, setAnnouncement] = useState<GlobalAnnouncement | null>(null);
+  const [dismissedAnnouncementAt, setDismissedAnnouncementAt] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('c28_dismissed_announcement');
+    } catch {
+      return null;
+    }
+  });
   const [loading, setLoading] = useState(false);
   const [offlineError, setOfflineError] = useState(false);
 
@@ -98,13 +151,18 @@ export const App: React.FC = () => {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [eq, pl, wk, sess, active, st] = await Promise.all([
+      const [eq, pl, wk, sess, active, st, myRank, lb, insights, ann, coachInfo] = await Promise.all([
         api.getEquipment(),
         api.getPlates(),
         api.getWorkouts(),
         api.getSessions(),
         api.getActiveSession(),
         api.getStats(),
+        api.getMyRank(),
+        api.getLeaderboard(),
+        api.getCoachInsights(),
+        api.getAnnouncement().catch(() => null),
+        api.getMyCoach().catch(() => null),
       ]);
       setEquipment(eq);
       setPlates(pl);
@@ -112,6 +170,11 @@ export const App: React.FC = () => {
       setSessions(sess);
       setActiveSession(active);
       setStats(st);
+      setRank(myRank);
+      setLeaderboard(lb);
+      setCoachInsights(insights);
+      setAnnouncement(ann);
+      setMyCoach(coachInfo);
       setOfflineError(false);
     } catch {
       setOfflineError(true);
@@ -120,12 +183,14 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Check authentication status on startup
   useEffect(() => {
     api
       .getMe()
       .then(({ user: me }) => {
         setUser(me);
+        if (me.role === 'admin') setDesktopTab('admin');
+        else if (me.role === 'coach') setDesktopTab('coach-space');
+        else setDesktopTab('dashboard');
       })
       .catch(() => {
         setUser(null);
@@ -135,7 +200,6 @@ export const App: React.FC = () => {
       });
   }, []);
 
-  // Load user's data once authenticated
   useEffect(() => {
     if (user) {
       loadAll();
@@ -151,7 +215,26 @@ export const App: React.FC = () => {
     setCalcMode(mode);
     setCalcWeight(weight);
     setCalcExerciseContext(exerciseName);
-    setActiveTab('calculator');
+    if (useDesktopLayout) {
+      setDesktopTab('calculator');
+    } else {
+      setMobileTab('calculator');
+    }
+  };
+
+  const handleQuickStartWorkout = async (workout: Workout) => {
+    const session = await api.startSession({ workout_id: workout.id, workout_name: workout.name });
+    setActiveSession(session);
+    setRestTimer(null);
+    setDesktopTab('workouts');
+  };
+
+  const handleToggleLeaderboardOptIn = async (optIn: boolean) => {
+    const { user: updated } = await api.updateProfile({ leaderboard_opt_in: optIn ? 1 : 0 });
+    setUser(updated);
+    const [myRank, lb] = await Promise.all([api.getMyRank(), api.getLeaderboard()]);
+    setRank(myRank);
+    setLeaderboard(lb);
   };
 
   const handleLoggedOut = () => {
@@ -163,7 +246,11 @@ export const App: React.FC = () => {
     setWorkouts([]);
     setSessions([]);
     setStats(null);
-    setActiveTab('workouts');
+    setRank(null);
+    setLeaderboard([]);
+    setCoachInsights(null);
+    setMobileTab('workouts');
+    setDesktopTab('dashboard');
   };
 
   if (authChecking) {
@@ -176,9 +263,183 @@ export const App: React.FC = () => {
   }
 
   if (!user) {
-    return <AuthView onAuthenticated={(u) => setUser(u)} />;
+    return (
+      <AuthView
+        onAuthenticated={(u) => {
+          setUser(u);
+          if (u.role === 'admin') setDesktopTab('admin');
+          else if (u.role === 'coach') setDesktopTab('coach-space');
+          else setDesktopTab('dashboard');
+        }}
+      />
+    );
   }
 
+  const showAnnouncement =
+    Boolean(announcement?.enabled && announcement.message.trim()) &&
+    dismissedAnnouncementAt !== (announcement?.updated_at || announcement?.message);
+
+  const announcementBanner = showAnnouncement && announcement ? (
+    <div
+      className={`mb-4 flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
+        announcement.level === 'warning'
+          ? 'border-warning/50 bg-warning-container text-on-warning-container'
+          : announcement.level === 'success'
+            ? 'border-secondary/50 bg-secondary-container text-on-secondary-container'
+            : 'border-primary/50 bg-primary-container text-on-primary-container'
+      }`}
+    >
+      <div className="flex items-center gap-2">
+        <Megaphone className="h-4 w-4 shrink-0" />
+        <span>{announcement.message}</span>
+      </div>
+      <button
+        type="button"
+        aria-label="Fermer l'annonce"
+        onClick={() => {
+          const key = announcement.updated_at || announcement.message;
+          setDismissedAnnouncementAt(key);
+          try {
+            localStorage.setItem('c28_dismissed_announcement', key);
+          } catch {
+            // Ignore storage errors
+          }
+        }}
+        className="shrink-0 opacity-75 hover:opacity-100"
+      >
+        <X className="h-4 w-4" />
+      </button>
+    </div>
+  ) : null;
+
+  // --- DESKTOP COCKPIT (>= 1024px unless Aperçu Mobile is toggled) ---
+  if (useDesktopLayout) {
+    return (
+      <DesktopShell
+        user={user}
+        rank={rank}
+        activeTab={desktopTab}
+        onTabChange={setDesktopTab}
+        hasActiveSession={Boolean(activeSession)}
+        readyCount={stats?.summary.ready_count ?? 0}
+        weeklySessionsCount={weeklySessionsCount}
+        offlineError={offlineError}
+        onSwitchToMobilePreview={() => setForceMobilePreview(true)}
+      >
+        {announcementBanner}
+        {loading && workouts.length === 0 && !rank ? (
+          <div className="flex flex-col items-center justify-center gap-3 py-24 text-on-surface-variant">
+            <div className="h-8 w-8 animate-spin rounded-full border-2 border-outline border-t-primary" />
+            <span className="text-sm font-medium">Chargement du Cockpit C28…</span>
+          </div>
+        ) : (
+          <>
+            {desktopTab === 'admin' && user.role === 'admin' && (
+              <AdminDashboard currentUser={user} onSelfOrDataChanged={loadAll} />
+            )}
+
+            {desktopTab === 'coach-space' && (user.role === 'coach' || user.role === 'admin') && (
+              <CoachSpaceDashboard currentUser={user} />
+            )}
+
+            {desktopTab === 'dashboard' && (
+              <DesktopDashboard
+                user={user}
+                workouts={workouts}
+                sessions={sessions}
+                stats={stats}
+                rank={rank}
+                leaderboard={leaderboard}
+                coachInsights={coachInsights}
+                activeSession={activeSession}
+                onNavigate={setDesktopTab}
+                onQuickStartWorkout={handleQuickStartWorkout}
+              />
+            )}
+
+            {desktopTab === 'workouts' && (
+              <div className="mx-auto max-w-3xl">
+                <WorkoutsView
+                  workouts={workouts}
+                  activeSession={activeSession}
+                  restTimer={restTimer}
+                  myCoach={myCoach}
+                  onRefreshWorkouts={loadAll}
+                  onSessionChange={setActiveSession}
+                  onRestTimerChange={setRestTimer}
+                  onOpenCalculator={handleOpenCalculatorFromExercise}
+                  onSessionFinished={loadAll}
+                />
+              </div>
+            )}
+
+            {desktopTab === 'calculator' && (
+              <div className="mx-auto max-w-2xl">
+                <CalculatorView
+                  equipment={equipment}
+                  plates={plates}
+                  mode={calcMode}
+                  targetWeight={calcWeight}
+                  onModeChange={setCalcMode}
+                  onTargetWeightChange={setCalcWeight}
+                  onOpenSettings={() => setDesktopTab('settings')}
+                  onRefreshAll={loadAll}
+                  contextExerciseName={calcExerciseContext}
+                  onClearContext={
+                    calcExerciseContext
+                      ? () => {
+                          setCalcExerciseContext(null);
+                          setDesktopTab('workouts');
+                        }
+                      : undefined
+                  }
+                />
+              </div>
+            )}
+
+            {desktopTab === 'stats' && (
+              <div className="mx-auto max-w-4xl">
+                <StatsView stats={stats} sessions={sessions} onRefresh={loadAll} />
+              </div>
+            )}
+
+            {desktopTab === 'ranks' && (
+              <RanksView
+                rank={rank}
+                leaderboard={leaderboard}
+                user={user}
+                onToggleOptIn={handleToggleLeaderboardOptIn}
+                onRefresh={loadAll}
+              />
+            )}
+
+            {desktopTab === 'coach' && (
+              <CoachView
+                insightsData={coachInsights}
+                user={user}
+                onRefresh={loadAll}
+                onNavigate={(tab) => setDesktopTab(tab as DesktopTabId)}
+              />
+            )}
+
+            {desktopTab === 'settings' && (
+              <div className="mx-auto max-w-2xl">
+                <SettingsView equipment={equipment} plates={plates} onRefreshAll={loadAll} />
+              </div>
+            )}
+
+            {desktopTab === 'profile' && (
+              <div className="mx-auto max-w-xl">
+                <ProfileView user={user} onUserUpdated={setUser} onLoggedOut={handleLoggedOut} />
+              </div>
+            )}
+          </>
+        )}
+      </DesktopShell>
+    );
+  }
+
+  // --- MOBILE PWA SHELL (< 1024px or Aperçu Mobile) — UNCHANGED iPhone Experience ---
   const initials = user.username
     .split(/\s+/)
     .map((w) => w[0])
@@ -188,12 +449,25 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-dvh bg-surface text-on-surface">
-      {/* Shared Top Header (Stitch Shell + C28 Logo + User Profile Avatar) */}
+      {isDesktopViewport && forceMobilePreview && (
+        <div className="border-b border-primary/40 bg-primary-container px-4 py-2 text-center">
+          <button
+            type="button"
+            onClick={() => setForceMobilePreview(false)}
+            className="inline-flex items-center gap-1.5 font-label text-xs font-semibold text-on-primary-container hover:underline"
+          >
+            <Monitor className="h-3.5 w-3.5" />
+            Mode Aperçu Mobile actif — Retourner au Cockpit PC
+          </button>
+        </div>
+      )}
+
+      {/* Shared Top Header (Stitch Mobile Shell + C28 Logo + User Profile Avatar) */}
       <header className="safe-top sticky top-0 z-30 border-b border-outline bg-surface">
         <div className="mx-auto flex max-w-md items-center justify-between gap-2 px-4 py-3">
           <button
             type="button"
-            onClick={() => setActiveTab('workouts')}
+            onClick={() => setMobileTab('workouts')}
             className="flex shrink-0 items-center gap-2 text-left"
           >
             <div className="h-9 w-9 overflow-hidden rounded-xl bg-primary">
@@ -232,9 +506,9 @@ export const App: React.FC = () => {
             <button
               type="button"
               aria-label="Paramètres et matériel"
-              onClick={() => setActiveTab((prev) => (prev === 'settings' ? 'workouts' : 'settings'))}
+              onClick={() => setMobileTab((prev) => (prev === 'settings' ? 'workouts' : 'settings'))}
               className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border transition-colors duration-150 ${
-                activeTab === 'settings'
+                mobileTab === 'settings'
                   ? 'border-primary bg-primary-container text-primary'
                   : 'border-outline bg-surface-container text-on-surface-variant hover:border-outline-variant hover:text-on-surface'
               }`}
@@ -245,10 +519,10 @@ export const App: React.FC = () => {
             <button
               type="button"
               aria-label="Mon profil"
-              onClick={() => setActiveTab((prev) => (prev === 'profile' ? 'workouts' : 'profile'))}
+              onClick={() => setMobileTab((prev) => (prev === 'profile' ? 'workouts' : 'profile'))}
               style={{ backgroundColor: user.avatar_color || '#F97316' }}
               className={`inline-flex h-9 w-9 items-center justify-center rounded-xl font-headline text-xs font-extrabold text-on-primary transition ${
-                activeTab === 'profile' ? 'ring-2 ring-on-surface ring-offset-2 ring-offset-surface' : ''
+                mobileTab === 'profile' ? 'ring-2 ring-on-surface ring-offset-2 ring-offset-surface' : ''
               }`}
             >
               {initials}
@@ -259,14 +533,15 @@ export const App: React.FC = () => {
 
       {/* Main Content */}
       <main className="mx-auto max-w-md px-4 pt-4 pb-24">
-        {loading && equipment.length === 0 ? (
+        {announcementBanner}
+        {loading && equipment.length === 0 && workouts.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-3 py-24 text-on-surface-variant">
             <div className="h-8 w-8 animate-spin rounded-full border-2 border-outline border-t-primary" />
             <span className="text-sm font-medium">Chargement de votre espace…</span>
           </div>
         ) : (
           <>
-            {activeTab === 'calculator' && (
+            {mobileTab === 'calculator' && (
               <CalculatorView
                 equipment={equipment}
                 plates={plates}
@@ -274,25 +549,26 @@ export const App: React.FC = () => {
                 targetWeight={calcWeight}
                 onModeChange={setCalcMode}
                 onTargetWeightChange={setCalcWeight}
-                onOpenSettings={() => setActiveTab('settings')}
+                onOpenSettings={() => setMobileTab('settings')}
                 onRefreshAll={loadAll}
                 contextExerciseName={calcExerciseContext}
                 onClearContext={
                   calcExerciseContext
                     ? () => {
                         setCalcExerciseContext(null);
-                        setActiveTab('workouts');
+                        setMobileTab('workouts');
                       }
                     : undefined
                 }
               />
             )}
 
-            {activeTab === 'workouts' && (
+            {mobileTab === 'workouts' && (
               <WorkoutsView
                 workouts={workouts}
                 activeSession={activeSession}
                 restTimer={restTimer}
+                myCoach={myCoach}
                 onRefreshWorkouts={loadAll}
                 onSessionChange={setActiveSession}
                 onRestTimerChange={setRestTimer}
@@ -301,13 +577,23 @@ export const App: React.FC = () => {
               />
             )}
 
-            {activeTab === 'stats' && <StatsView stats={stats} sessions={sessions} onRefresh={loadAll} />}
+            {mobileTab === 'stats' && <StatsView stats={stats} sessions={sessions} onRefresh={loadAll} />}
 
-            {activeTab === 'settings' && (
+            {mobileTab === 'ranks' && (
+              <RanksView
+                rank={rank}
+                leaderboard={leaderboard}
+                user={user}
+                onToggleOptIn={handleToggleLeaderboardOptIn}
+                onRefresh={loadAll}
+              />
+            )}
+
+            {mobileTab === 'settings' && (
               <SettingsView equipment={equipment} plates={plates} onRefreshAll={loadAll} />
             )}
 
-            {activeTab === 'profile' && (
+            {mobileTab === 'profile' && (
               <ProfileView user={user} onUserUpdated={setUser} onLoggedOut={handleLoggedOut} />
             )}
           </>
@@ -316,8 +602,8 @@ export const App: React.FC = () => {
 
       {/* Sticky 3-Tab Bottom Navigation Bar */}
       <BottomNav
-        activeTab={activeTab}
-        onTabChange={setActiveTab}
+        activeTab={mobileTab}
+        onTabChange={setMobileTab}
         hasActiveSession={Boolean(activeSession)}
         readyCount={stats?.summary.ready_count ?? 0}
       />

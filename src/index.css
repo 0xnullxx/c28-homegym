@@ -1,0 +1,83 @@
+@import "tailwindcss";
+
+@theme {
+  /* Mon HomeGym — Athletic Dark Palette */
+  --color-athletic-orange: #F97316;
+  --color-emerald-success: #10B981;
+  --color-amber-warning: #F59E0B;
+
+  --color-primary: #F97316;
+  --color-on-primary: #09090B;
+  --color-primary-container: #341100;
+  --color-on-primary-container: #FFB690;
+  --color-primary-70: #FF8D4B;
+
+  --color-secondary: #10B981;
+  --color-on-secondary: #09090B;
+  --color-secondary-container: #002113;
+  --color-on-secondary-container: #4EDEA3;
+
+  --color-warning: #F59E0B;
+  --color-on-warning: #09090B;
+  --color-warning-container: #2A1700;
+  --color-on-warning-container: #FFB95F;
+
+  --color-error: #DE3730;
+  --color-on-error: #070707;
+  --color-error-container: #410002;
+  --color-on-error-container: #FFB4AB;
+
+  --color-surface: #09090B;
+  --color-surface-container-low: #0E0E11;
+  --color-surface-container: #141417;
+  --color-surface-container-high: #1C1C21;
+  --color-on-surface: #F4F4F5;
+  --color-on-surface-variant: #A1A1AA;
+  --color-outline: #27272A;
+  --color-outline-variant: #3F3F46;
+
+  /* Typography */
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-headline: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-title: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-body: "Instrument Sans", system-ui, sans-serif;
+  --font-label: "Instrument Sans", system-ui, sans-serif;
+  --font-mono: "Spline Sans Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #09090B;
+    color: #F4F4F5;
+    font-family: "Instrument Sans", system-ui, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: none;
+  }
+
+  input[type='number']::-webkit-inner-spin-button,
+  input[type='number']::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type='number'] {
+    -moz-appearance: textfield;
+  }
+}
+
+.safe-bottom {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.safe-top {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

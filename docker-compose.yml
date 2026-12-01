@@ -1,0 +1,16 @@
+services:
+  muscu-tracker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ironload-muscu
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - DB_PATH=/app/data/muscu.db
+      - TZ=Europe/Paris
+    restart: unless-stopped

@@ -6,6 +6,7 @@ import {
   Bot,
   CalendarCheck,
   CheckCircle2,
+  Crown,
   Lightbulb,
   Loader2,
   RefreshCw,
@@ -15,7 +16,13 @@ import {
   Trash2,
   TrendingUp,
 } from 'lucide-react';
-import type { CoachChatMessage, CoachInsight, CoachInsightsResponse, UserProfile } from '../types';
+import type {
+  BillingStatus,
+  CoachChatMessage,
+  CoachInsight,
+  CoachInsightsResponse,
+  UserProfile,
+} from '../types';
 import { api } from '../lib/api';
 
 interface CoachViewProps {
@@ -23,6 +30,8 @@ interface CoachViewProps {
   user: UserProfile;
   onRefresh: () => Promise<void>;
   onNavigate?: (tab: string) => void;
+  billingStatus?: BillingStatus | null;
+  onOpenBilling?: () => void;
 }
 
 function getInsightContainerClasses(severity: CoachInsight['severity']): string {
@@ -89,6 +98,8 @@ export const CoachView: React.FC<CoachViewProps> = ({
   user,
   onRefresh,
   onNavigate,
+  billingStatus,
+  onOpenBilling,
 }) => {
   const [messages, setMessages] = useState<CoachChatMessage[]>([]);
   const [input, setInput] = useState('');
@@ -97,6 +108,23 @@ export const CoachView: React.FC<CoachViewProps> = ({
   const [chatMode, setChatMode] = useState<'gemini' | 'local-engine' | null>(null);
   const [dynamicSuggestions, setDynamicSuggestions] = useState<string[] | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const effectivePlan = billingStatus?.plan ?? user.plan ?? 'free';
+  const isFreePlan = effectivePlan === 'free';
+  const quotaLimit = billingStatus ? billingStatus.ai_quota.limit : isFreePlan ? 5 : null;
+  const quotaUsed = billingStatus ? billingStatus.ai_quota.used : 0;
+  const quotaRemaining = billingStatus
+    ? billingStatus.ai_quota.remaining
+    : quotaLimit !== null
+      ? Math.max(0, quotaLimit - quotaUsed)
+      : null;
+  const isQuotaExhausted = quotaLimit !== null && (quotaRemaining ?? 0) <= 0;
+  const proBadgeLabel =
+    effectivePlan === 'vip'
+      ? 'Illimité · VIP'
+      : effectivePlan === 'coach_pro'
+        ? 'Illimité · Coach Pro'
+        : 'Illimité · Pro';
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -275,7 +303,7 @@ export const CoachView: React.FC<CoachViewProps> = ({
       {/* Right Column: Interactive Coach IA Chat Panel */}
       <section className="flex flex-col overflow-hidden rounded-2xl border border-outline bg-surface-container lg:col-span-7">
         {/* Chat Header */}
-        <header className="flex items-center justify-between gap-2 border-b border-outline bg-surface-container-high px-4 py-3">
+        <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-outline bg-surface-container-high px-4 py-3">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-primary/40 bg-primary-container text-primary">
               <Bot className="h-5 w-5" />
@@ -288,7 +316,43 @@ export const CoachView: React.FC<CoachViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* AI Quota Pill */}
+            {quotaLimit !== null ? (
+              <span
+                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                  isQuotaExhausted
+                    ? 'border-error/40 bg-error-container text-on-error-container'
+                    : (quotaRemaining ?? 0) <= 1
+                      ? 'border-warning/40 bg-warning-container text-on-warning-container'
+                      : 'border-outline bg-surface text-on-surface-variant'
+                }`}
+              >
+                {quotaUsed} / {quotaLimit} messages ce mois
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-full border border-secondary/40 bg-secondary-container px-2.5 py-0.5 font-label text-[10px] font-semibold text-on-secondary-container">
+                <Crown className="h-3 w-3 text-secondary" />
+                {proBadgeLabel}
+              </span>
+            )}
+
+            {/* Upgrade CTA when free or exhausted */}
+            {(isFreePlan || isQuotaExhausted) && onOpenBilling && (
+              <button
+                type="button"
+                onClick={onOpenBilling}
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-label text-[10px] font-bold transition-opacity hover:opacity-90 ${
+                  isQuotaExhausted
+                    ? 'bg-primary text-on-primary'
+                    : 'border border-primary/40 bg-primary-container text-on-primary-container'
+                }`}
+              >
+                <Crown className="h-3 w-3" />
+                Passer Pro
+              </button>
+            )}
+
             <span
               className={`rounded-full border px-2.5 py-0.5 font-label text-[10px] font-semibold ${
                 chatMode === 'gemini'

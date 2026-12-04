@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -9,11 +9,15 @@ import {
   Dumbbell,
   Edit3,
   Flame,
+  History,
   MessageSquare,
+  Minus,
   Play,
   Plus,
+  Send,
   SkipForward,
   Square,
+  Sun,
   Timer,
   Trash2,
   X,
@@ -21,6 +25,8 @@ import {
 import type { CalculatorMode, EquipmentType, MyCoachInfo, Session, Workout, WorkoutExercise } from '../types';
 import { api } from '../lib/api';
 import { equipmentLabel, formatDateFr, formatDuration, formatKg, formatRestShort } from '../lib/format';
+import { EXERCISE_CATALOG, MUSCLE_GROUPS, inferMuscleGroup, type MuscleGroup } from '../lib/exerciseCatalog';
+import { SessionSummaryModal, type SessionSummaryData } from './SessionSummaryModal';
 
 export interface ActiveRestTimer {
   startedAt: number;
@@ -66,17 +72,24 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
   const [selectedWorkoutId, setSelectedWorkoutId] = useState<number | null>(workouts[0]?.id ?? null);
   const [editMode, setEditMode] = useState(false);
   const [showAllCoachMsgs, setShowAllCoachMsgs] = useState(false);
+  const [replyText, setReplyText] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
   const [showAddExercise, setShowAddExercise] = useState(false);
+  const [showSuggestions, setShowSuggestions] = useState(false);
   const [showAddWorkout, setShowAddWorkout] = useState(false);
   const [workoutForm, setWorkoutForm] = useState({ name: '', subtitle: '' });
   const [editingExercise, setEditingExercise] = useState<WorkoutExercise | null>(null);
   const [setInputs, setSetInputs] = useState<Record<number, { weight: string; reps: string }>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [busy, setBusy] = useState(false);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
+  const wakeLockRef = useRef<WakeLockSentinel | null>(null);
+  const [finishedSummary, setFinishedSummary] = useState<SessionSummaryData | null>(null);
 
   const [exForm, setExForm] = useState({
     name: '',
     equipment_type: 'barbell' as EquipmentType,
+    muscle_group: 'Pectoraux' as MuscleGroup,
     sets_count: 3,
     rep_min: 8,
     rep_max: 12,
@@ -96,6 +109,64 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [activeSession, restTimer]);
+
+  // Wake Lock API: keep screen awake while a session is active
+  useEffect(() => {
+    let cancelled = false;
+
+    const releaseWakeLock = async () => {
+      if (wakeLockRef.current) {
+        try {
+          await wakeLockRef.current.release();
+        } catch {
+          // Ignore release errors
+        }
+        wakeLockRef.current = null;
+      }
+      if (!cancelled) setWakeLockActive(false);
+    };
+
+    const requestWakeLock = async () => {
+      if (!activeSession) {
+        await releaseWakeLock();
+        return;
+      }
+      try {
+        if (typeof navigator !== 'undefined' && navigator.wakeLock?.request) {
+          const sentinel = await navigator.wakeLock.request('screen');
+          if (cancelled) {
+            await sentinel.release().catch(() => {});
+            return;
+          }
+          wakeLockRef.current = sentinel;
+          setWakeLockActive(true);
+          sentinel.addEventListener('release', () => {
+            if (!cancelled) setWakeLockActive(false);
+          });
+        }
+      } catch {
+        if (!cancelled) setWakeLockActive(false);
+      }
+    };
+
+    requestWakeLock();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && activeSession) {
+        requestWakeLock();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (wakeLockRef.current) {
+        wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+    };
+  }, [activeSession?.id]);
 
   const currentWorkout = useMemo(() => {
     if (activeSession?.workout_id) {
@@ -136,6 +207,58 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
     return Math.round(rests.reduce((a, b) => a + b, 0) / rests.length);
   }, [activeSession]);
 
+  const catalogSuggestions = useMemo(() => {
+    const q = exForm.name.trim().toLowerCase();
+    if (!q) return EXERCISE_CATALOG.slice(0, 6);
+    return EXERCISE_CATALOG.filter(
+      (item) =>
+        item.name.toLowerCase().includes(q) || item.muscle_group.toLowerCase().includes(q)
+    ).slice(0, 6);
+  }, [exForm.name]);
+
+  const adjustSetInput = (ex: WorkoutExercise, field: 'weight' | 'reps', delta: number) => {
+    setSetInputs((prev) => {
+      const current = prev[ex.id] || {
+        weight: String(ex.default_weight),
+        reps: String(ex.rep_max),
+      };
+      if (field === 'weight') {
+        const parsed = parseFloat(current.weight);
+        const base = Number.isFinite(parsed) ? parsed : ex.default_weight;
+        const nextVal = Math.max(0, Math.round((base + delta) * 2) / 2);
+        return { ...prev, [ex.id]: { ...current, weight: String(nextVal) } };
+      }
+      const parsed = parseInt(current.reps, 10);
+      const base = Number.isFinite(parsed) ? parsed : ex.rep_max;
+      const nextVal = Math.max(1, base + delta);
+      return { ...prev, [ex.id]: { ...current, reps: String(nextVal) } };
+    });
+  };
+
+  const formatLastSetsRecall = (lastSets: Array<{ weight: number; reps: number }>): string => {
+    if (lastSets.length === 0) return '';
+    const firstWeight = lastSets[0].weight;
+    const sameWeight = lastSets.every((s) => Math.abs(s.weight - firstWeight) < 0.01);
+    if (sameWeight) {
+      return `${formatKg(firstWeight)} × ${lastSets.map((s) => s.reps).join(' / ')}`;
+    }
+    return lastSets.map((s) => `${formatKg(s.weight)} × ${s.reps}`).join(' · ');
+  };
+
+  const handleSendReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const msg = replyText.trim();
+    if (!msg || sendingReply) return;
+    setSendingReply(true);
+    try {
+      await api.sendAthleteReply(msg);
+      setReplyText('');
+      await onRefreshWorkouts();
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
   const handleStartSession = async (workout: Workout) => {
     setBusy(true);
     try {
@@ -165,9 +288,23 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
     if (!window.confirm("Terminer et enregistrer cette séance dans l'historique ?")) return;
     setBusy(true);
     try {
-      await api.finishSession(activeSession.id);
+      const snapshotWorkoutName = activeSession.workout_name;
+      const snapshotDuration = sessionElapsedSeconds;
+      const snapshotSetsCount = activeSession.sets.length;
+      const snapshotAvgRest = activeSessionAvgRest;
+      const snapshotTonnage = activeSession.total_tonnage || 0;
+
+      const finished = await api.finishSession(activeSession.id);
       onSessionChange(null);
       onRestTimerChange(null);
+      setFinishedSummary({
+        workoutName: finished.workout_name || snapshotWorkoutName,
+        durationSeconds: finished.duration_seconds || snapshotDuration,
+        totalTonnage: finished.total_tonnage ?? snapshotTonnage,
+        setsCount: snapshotSetsCount,
+        avgRestSeconds: finished.avg_rest_seconds || snapshotAvgRest,
+        pointsEstimate: 25,
+      });
       await onSessionFinished();
     } finally {
       setBusy(false);
@@ -230,6 +367,7 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
     setExForm({
       name: '',
       equipment_type: 'barbell',
+      muscle_group: 'Pectoraux',
       sets_count: 3,
       rep_min: 8,
       rep_max: 12,
@@ -237,6 +375,7 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
       target_rest_seconds: 90,
       default_weight: 20,
     });
+    setShowSuggestions(false);
     setShowAddExercise(true);
   };
 
@@ -245,6 +384,7 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
     setExForm({
       name: ex.name,
       equipment_type: ex.equipment_type,
+      muscle_group: inferMuscleGroup(ex.name, ex.muscle_group),
       sets_count: ex.sets_count,
       rep_min: ex.rep_min,
       rep_max: ex.rep_max,
@@ -252,6 +392,7 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
       target_rest_seconds: ex.target_rest_seconds,
       default_weight: ex.default_weight,
     });
+    setShowSuggestions(false);
     setShowAddExercise(true);
   };
 
@@ -342,8 +483,8 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
 
   return (
     <div className="flex flex-col gap-4 pb-6">
-      {/* Coach Messages Card (visible directly on Mobile PWA & PC) */}
-      {myCoach?.coach && myCoach.feedback.length > 0 && (
+      {/* Coach Messages Card (Bidirectional Coach Chat — Mobile PWA & PC) */}
+      {myCoach?.coach && (
         <section className="rounded-2xl border border-secondary/40 bg-secondary-container/40 p-3.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -352,7 +493,7 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
                 Consignes de votre coach ({myCoach.coach.username})
               </span>
             </div>
-            {myCoach.feedback.length > 1 && (
+            {myCoach.feedback.length > 2 && (
               <button
                 type="button"
                 onClick={() => setShowAllCoachMsgs((v) => !v)}
@@ -362,16 +503,65 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
               </button>
             )}
           </div>
-          <div className="mt-2 space-y-1.5">
-            {(showAllCoachMsgs ? myCoach.feedback : myCoach.feedback.slice(0, 1)).map((fb) => (
-              <div key={fb.id} className="rounded-xl border border-secondary/25 bg-surface/80 px-3 py-2 text-xs">
-                <p className="leading-relaxed text-on-surface">{fb.message}</p>
-                <span className="mt-1 block font-mono text-[10px] text-on-surface-variant">
-                  {formatDateFr(fb.created_at)}
-                </span>
-              </div>
-            ))}
-          </div>
+
+          {myCoach.feedback.length > 0 ? (
+            <div className="mt-2.5 flex flex-col gap-1.5">
+              {(showAllCoachMsgs ? myCoach.feedback : myCoach.feedback.slice(0, 2))
+                .slice()
+                .reverse()
+                .map((fb) => {
+                  const isAthlete = fb.sender_role === 'athlete';
+                  return (
+                    <div
+                      key={fb.id}
+                      className={`flex flex-col ${isAthlete ? 'items-end' : 'items-start'}`}
+                    >
+                      <div
+                        className={`max-w-[88%] rounded-xl border px-3 py-2 text-xs ${
+                          isAthlete
+                            ? 'border-primary/40 bg-primary-container/70 text-on-surface'
+                            : 'border-secondary/25 bg-surface/80 text-on-surface'
+                        }`}
+                      >
+                        <p className="leading-relaxed">{fb.message}</p>
+                        <span
+                          className={`mt-1 block font-mono text-[10px] ${
+                            isAthlete ? 'text-right text-on-primary-container/80' : 'text-on-surface-variant'
+                          }`}
+                        >
+                          {isAthlete ? 'Vous · ' : `${myCoach.coach?.username || 'Coach'} · `}
+                          {formatDateFr(fb.created_at)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          ) : (
+            <p className="mt-2 font-body text-xs text-on-surface-variant">
+              Aucune consigne pour le moment. Envoyez un message à votre coach ci-dessous.
+            </p>
+          )}
+
+          {/* Compact Inline Athlete Reply Input */}
+          <form onSubmit={handleSendReply} className="mt-2.5 flex items-center gap-1.5">
+            <input
+              type="text"
+              value={replyText}
+              onChange={(e) => setReplyText(e.target.value)}
+              placeholder="Répondre à votre coach..."
+              maxLength={400}
+              className="h-9 flex-1 rounded-xl border border-outline bg-surface px-3 font-body text-xs text-on-surface placeholder:text-on-surface-variant focus:border-primary focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={sendingReply || !replyText.trim()}
+              aria-label="Envoyer la réponse"
+              className="inline-flex h-9 shrink-0 items-center justify-center gap-1 rounded-xl bg-primary px-3 font-label text-xs font-semibold text-on-primary transition hover:bg-primary-70 active:scale-95 disabled:opacity-40"
+            >
+              <Send className="h-3.5 w-3.5" />
+            </button>
+          </form>
         </section>
       )}
 
@@ -381,11 +571,17 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
           {/* Session Status Bar */}
           <div className="flex items-center justify-between gap-2 rounded-2xl border border-outline bg-surface-container px-3.5 py-2.5">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-secondary" />
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="h-2 w-2 shrink-0 rounded-full bg-secondary" />
                 <span className="truncate font-headline text-sm font-bold text-on-surface">
                   {activeSession.workout_name}
                 </span>
+                {wakeLockActive && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-secondary/40 bg-secondary-container px-2 py-0.5 font-label text-[10px] font-semibold text-on-secondary-container">
+                    <Sun className="h-2.5 w-2.5 text-secondary" />
+                    Écran actif
+                  </span>
+                )}
               </div>
               <div className="mt-0.5 flex flex-wrap items-center gap-2.5 font-mono text-xs text-on-surface-variant tabular-nums">
                 <span className="inline-flex items-center gap-1">
@@ -641,6 +837,22 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
                         </span>
                       </div>
                     )}
+
+                    {/* Last-Session Recall */}
+                    {ex.last_sets && ex.last_sets.length > 0 && (
+                      <div className="flex items-center gap-1.5 font-mono text-[11px] text-on-surface-variant tabular-nums">
+                        <History className="h-3 w-3 shrink-0 text-on-surface-variant" />
+                        <span>Dernière fois : {formatLastSetsRecall(ex.last_sets)}</span>
+                      </div>
+                    )}
+
+                    {/* Coach Note per Exercise */}
+                    {ex.coach_note && ex.coach_note.trim().length > 0 && (
+                      <div className="rounded-xl border border-secondary/40 bg-secondary-container/70 px-2.5 py-1.5 text-xs text-on-secondary-container">
+                        <span className="font-label font-bold text-secondary">Consigne coach : </span>
+                        <span className="font-body leading-snug">{ex.coach_note.trim()}</span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Direct Calculator Button */}
@@ -736,7 +948,7 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
                       </div>
                     ))}
 
-                    {/* Next Active Set Card (Stitch border-primary box) */}
+                    {/* Next Active Set Card (Stitch border-primary box + tactile −/+ steppers) */}
                     <div className="flex flex-col gap-2.5 rounded-xl border border-primary bg-surface-container-high p-3">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
@@ -747,37 +959,83 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
                             Série {loggedSets.length + 1}
                           </span>
                         </div>
+                        <span className="font-mono text-[11px] text-on-surface-variant tabular-nums">
+                          ±0,5 kg · ±1 rep
+                        </span>
+                      </div>
 
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="number"
-                            inputMode="decimal"
-                            step="0.5"
-                            aria-label="Charge en kg"
-                            value={input.weight}
-                            onChange={(e) =>
-                              setSetInputs((prev) => ({
-                                ...prev,
-                                [ex.id]: { ...input, weight: e.target.value },
-                              }))
-                            }
-                            className="h-9 w-16 rounded-lg border border-outline bg-surface px-2 text-center font-mono text-sm font-bold text-on-surface tabular-nums focus:border-primary focus:outline-none"
-                          />
-                          <span className="font-mono text-xs text-on-surface-variant">kg ×</span>
-                          <input
-                            type="number"
-                            inputMode="numeric"
-                            aria-label="Répétitions"
-                            value={input.reps}
-                            onChange={(e) =>
-                              setSetInputs((prev) => ({
-                                ...prev,
-                                [ex.id]: { ...input, reps: e.target.value },
-                              }))
-                            }
-                            className="h-9 w-14 rounded-lg border border-outline bg-surface px-2 text-center font-mono text-sm font-bold text-on-surface tabular-nums focus:border-primary focus:outline-none"
-                          />
-                          <span className="font-mono text-xs text-on-surface-variant">reps</span>
+                      <div className="grid grid-cols-2 gap-2">
+                        {/* Weight Stepper */}
+                        <div className="flex items-center justify-between gap-1 rounded-xl border border-outline bg-surface p-1">
+                          <button
+                            type="button"
+                            onClick={() => adjustSetInput(ex, 'weight', -0.5)}
+                            aria-label="Diminuer la charge de 0,5 kg"
+                            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-outline bg-surface-container-high text-on-surface transition hover:border-primary active:scale-95"
+                          >
+                            <Minus className="h-3.5 w-3.5" />
+                          </button>
+                          <div className="flex min-w-0 flex-1 items-center justify-center gap-0.5">
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              step="0.5"
+                              aria-label="Charge en kg"
+                              value={input.weight}
+                              onChange={(e) =>
+                                setSetInputs((prev) => ({
+                                  ...prev,
+                                  [ex.id]: { ...input, weight: e.target.value },
+                                }))
+                              }
+                              className="h-9 w-14 bg-transparent text-center font-mono text-sm font-bold text-on-surface tabular-nums focus:outline-none"
+                            />
+                            <span className="font-mono text-[11px] text-on-surface-variant">kg</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => adjustSetInput(ex, 'weight', 0.5)}
+                            aria-label="Augmenter la charge de 0,5 kg"
+                            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-outline bg-surface-container-high text-on-surface transition hover:border-primary active:scale-95"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+
+                        {/* Reps Stepper */}
+                        <div className="flex items-center justify-between gap-1 rounded-xl border border-outline bg-surface p-1">
+                          <button
+                            type="button"
+                            onClick={() => adjustSetInput(ex, 'reps', -1)}
+                            aria-label="Diminuer les répétitions de 1"
+                            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-outline bg-surface-container-high text-on-surface transition hover:border-primary active:scale-95"
+                          >
+                            <Minus className="h-3.5 w-3.5" />
+                          </button>
+                          <div className="flex min-w-0 flex-1 items-center justify-center gap-0.5">
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              aria-label="Répétitions"
+                              value={input.reps}
+                              onChange={(e) =>
+                                setSetInputs((prev) => ({
+                                  ...prev,
+                                  [ex.id]: { ...input, reps: e.target.value },
+                                }))
+                              }
+                              className="h-9 w-12 bg-transparent text-center font-mono text-sm font-bold text-on-surface tabular-nums focus:outline-none"
+                            />
+                            <span className="font-mono text-[11px] text-on-surface-variant">reps</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => adjustSetInput(ex, 'reps', 1)}
+                            aria-label="Augmenter les répétitions de 1"
+                            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-outline bg-surface-container-high text-on-surface transition hover:border-primary active:scale-95"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       </div>
 
@@ -889,17 +1147,70 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
               </button>
             </div>
 
-            <div>
+            <div className="relative">
               <label className="mb-1 block font-label text-xs font-semibold text-on-surface-variant">
                 Nom de l'exercice
               </label>
               <input
                 required
                 value={exForm.name}
-                onChange={(e) => setExForm({ ...exForm, name: e.target.value })}
+                onFocus={() => setShowSuggestions(true)}
+                onBlur={() => window.setTimeout(() => setShowSuggestions(false), 150)}
+                onChange={(e) => {
+                  const nextName = e.target.value;
+                  setExForm((prev) => ({
+                    ...prev,
+                    name: nextName,
+                    muscle_group: nextName.trim() ? inferMuscleGroup(nextName) : prev.muscle_group,
+                  }));
+                  setShowSuggestions(true);
+                }}
                 placeholder="Ex: Développé couché barre"
                 className="h-11 w-full rounded-xl border border-outline bg-surface px-3 text-sm text-on-surface focus:border-primary focus:outline-none"
               />
+              {showSuggestions && catalogSuggestions.length > 0 && (
+                <div className="absolute right-0 left-0 z-20 mt-1 max-h-48 overflow-y-auto rounded-xl border border-outline-variant bg-surface-container-high p-1">
+                  {catalogSuggestions.map((item) => (
+                    <button
+                      key={item.name}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setExForm((prev) => ({
+                          ...prev,
+                          name: item.name,
+                          equipment_type: item.default_equipment,
+                          muscle_group: item.muscle_group,
+                        }));
+                        setShowSuggestions(false);
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition hover:bg-surface-container"
+                    >
+                      <span className="truncate font-medium text-on-surface">{item.name}</span>
+                      <span className="shrink-0 rounded-full border border-outline bg-surface px-2 py-0.5 font-label text-[10px] font-semibold text-primary">
+                        {item.muscle_group}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="mb-1 block font-label text-xs font-semibold text-on-surface-variant">
+                Groupe musculaire
+              </label>
+              <select
+                value={exForm.muscle_group}
+                onChange={(e) => setExForm({ ...exForm, muscle_group: e.target.value as MuscleGroup })}
+                className="h-11 w-full rounded-xl border border-outline bg-surface px-2.5 text-sm text-on-surface focus:border-primary focus:outline-none"
+              >
+                {MUSCLE_GROUPS.map((group) => (
+                  <option key={group} value={group}>
+                    {group}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
@@ -999,6 +1310,11 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
             </button>
           </form>
         </div>
+      )}
+
+      {/* Celebratory Session Summary Modal */}
+      {finishedSummary && (
+        <SessionSummaryModal summary={finishedSummary} onClose={() => setFinishedSummary(null)} />
       )}
     </div>
   );

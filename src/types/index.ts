@@ -114,7 +114,51 @@ export interface CoachAthleteSummary {
   total_sessions: number;
   total_tonnage: number;
   last_session_at: string | null;
+  days_since_last_session?: number | null;
+  is_inactive_7d?: boolean;
+  ready_progressions_count?: number;
   workouts_count: number;
+}
+
+export interface CoachTemplateExercise {
+  name: string;
+  equipment_type: EquipmentType;
+  sets_count: number;
+  rep_min: number;
+  rep_max: number;
+  rep_unit: string;
+  target_rest_seconds: number;
+  default_weight: number;
+  coach_note?: string;
+  muscle_group?: string;
+}
+
+export interface CoachTemplate {
+  id: number;
+  name: string;
+  subtitle: string;
+  exercises: CoachTemplateExercise[];
+  created_at: string;
+}
+
+export interface BillingStatus {
+  plan: UserPlan;
+  plan_label: string;
+  ai_quota: {
+    used: number;
+    limit: number | null; // null = unlimited
+    remaining: number | null;
+  };
+  stripe_configured: boolean;
+}
+
+export interface AdminBillingMetrics {
+  mrr_eur: number;
+  arr_eur: number;
+  paid_users: number;
+  conversion_rate_pct: number;
+  ai_messages_this_month: number;
+  stripe_configured: boolean;
 }
 
 export interface CoachSpaceOverview {
@@ -138,7 +182,7 @@ export interface CoachAthleteDetail {
     total_tonnage: number;
   }>;
   workouts: Workout[];
-  feedback: Array<{ id: number; message: string; created_at: string }>;
+  feedback: Array<{ id: number; message: string; sender_role?: 'coach' | 'athlete'; created_at: string }>;
 }
 
 export interface MyCoachInfo {
@@ -150,7 +194,13 @@ export interface MyCoachInfo {
     coach_code: string;
     linked_at: string;
   } | null;
-  feedback: Array<{ id: number; message: string; created_at: string; coach_name: string }>;
+  feedback: Array<{
+    id: number;
+    message: string;
+    sender_role?: 'coach' | 'athlete';
+    created_at: string;
+    coach_name: string;
+  }>;
 }
 
 export type RankTierId = 'bronze' | 'argent' | 'or' | 'platine' | 'diamant' | 'maitre';
@@ -243,7 +293,10 @@ export interface WorkoutExercise {
   target_rest_seconds: number;
   default_weight: number;
   sort_order: number;
+  coach_note?: string;
+  muscle_group?: string;
   last_weight?: number | null;
+  last_sets?: Array<{ weight: number; reps: number }>;
   ready_to_progress?: boolean;
 }
 

@@ -10,8 +10,11 @@ import {
   ClipboardCopy,
   Clock,
   Dumbbell,
+  FileText,
+  Layers,
   Loader2,
   MessageSquarePlus,
+  Pencil,
   Plus,
   RefreshCw,
   Send,
@@ -21,6 +24,7 @@ import {
   UserMinus,
   Users,
   Wrench,
+  X,
   Zap,
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -37,13 +41,18 @@ import type {
   CoachAthleteDetail,
   CoachAthleteSummary,
   CoachSpaceOverview,
+  CoachTemplate,
+  CoachTemplateExercise,
   EquipmentType,
   UserProfile,
+  WorkoutExercise,
 } from '../types';
 
 interface CoachSpaceDashboardProps {
   currentUser: UserProfile;
 }
+
+type CoachSubTab = 'athletes' | 'templates';
 
 interface NewExerciseDraft {
   name: string;
@@ -53,6 +62,7 @@ interface NewExerciseDraft {
   rep_max: string;
   target_rest_seconds: string;
   default_weight: string;
+  coach_note: string;
 }
 
 const DEFAULT_EXERCISE_DRAFT: NewExerciseDraft = {
@@ -63,6 +73,7 @@ const DEFAULT_EXERCISE_DRAFT: NewExerciseDraft = {
   rep_max: '12',
   target_rest_seconds: '120',
   default_weight: '20',
+  coach_note: '',
 };
 
 const EQUIPMENT_TYPE_OPTIONS: EquipmentType[] = [
@@ -116,6 +127,8 @@ function formatExperienceLevel(level: string): string {
 }
 
 export function CoachSpaceDashboard({ currentUser }: CoachSpaceDashboardProps) {
+  const [activeSubTab, setActiveSubTab] = useState<CoachSubTab>('athletes');
+
   const [overview, setOverview] = useState<CoachSpaceOverview | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -127,6 +140,23 @@ export function CoachSpaceDashboard({ currentUser }: CoachSpaceDashboardProps) {
   const [detail, setDetail] = useState<CoachAthleteDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+
+  // Templates state
+  const [templates, setTemplates] = useState<CoachTemplate[]>([]);
+  const [loadingTemplates, setLoadingTemplates] = useState(true);
+  const [templatesError, setTemplatesError] = useState<string | null>(null);
+  const [deletingTemplateId, setDeletingTemplateId] = useState<number | null>(null);
+
+  // Quick-assign template to athlete
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
+  const [assigningTemplate, setAssigningTemplate] = useState(false);
+
+  // New template builder form
+  const [tplName, setTplName] = useState('');
+  const [tplSubtitle, setTplSubtitle] = useState('');
+  const [tplExercises, setTplExercises] = useState<NewExerciseDraft[]>([{ ...DEFAULT_EXERCISE_DRAFT }]);
+  const [creatingTemplate, setCreatingTemplate] = useState(false);
+  const [tplFormStatus, setTplFormStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Unlink confirmation
   const [confirmUnlink, setConfirmUnlink] = useState(false);
@@ -152,6 +182,29 @@ export function CoachSpaceDashboard({ currentUser }: CoachSpaceDashboardProps) {
   const [exerciseStatusByWorkout, setExerciseStatusByWorkout] = useState<
     Record<number, { type: 'ok' | 'err'; text: string } | null>
   >({});
+
+  // Inline exercise editing (coach_note + parameters)
+  const [editingExerciseId, setEditingExerciseId] = useState<number | null>(null);
+  const [editExerciseDraft, setEditExerciseDraft] = useState<NewExerciseDraft | null>(null);
+  const [savingExerciseId, setSavingExerciseId] = useState<number | null>(null);
+
+  const loadTemplates = useCallback(async () => {
+    setLoadingTemplates(true);
+    setTemplatesError(null);
+    try {
+      const list = await api.getCoachTemplates();
+      setTemplates(list);
+      setSelectedTemplateId((prev) => {
+        if (list.length === 0) return '';
+        if (prev && list.some((t) => String(t.id) === prev)) return prev;
+        return String(list[0].id);
+      });
+    } catch (err) {
+      setTemplatesError(err instanceof Error ? err.message : 'Impossible de charger vos modèles.');
+    } finally {
+      setLoadingTemplates(false);
+    }
+  }, []);
 
   const loadOverview = useCallback(async (isRefresh = false) => {
     if (isRefresh) {
@@ -185,6 +238,8 @@ export function CoachSpaceDashboard({ currentUser }: CoachSpaceDashboardProps) {
     setExpandedWorkouts({});
     setExerciseDrafts({});
     setExerciseStatusByWorkout({});
+    setEditingExerciseId(null);
+    setEditExerciseDraft(null);
     try {
       const data = await api.getCoachAthleteDetail(athleteId);
       setDetail(data);
@@ -203,7 +258,8 @@ export function CoachSpaceDashboard({ currentUser }: CoachSpaceDashboardProps) {
 
   useEffect(() => {
     void loadOverview(false);
-  }, [loadOverview]);
+    void loadTemplates();
+  }, [loadOverview, loadTemplates]);
 
   useEffect(() => {
     if (selectedId === null) {
@@ -239,7 +295,7 @@ export function CoachSpaceDashboard({ currentUser }: CoachSpaceDashboardProps) {
   };
 
   const handleRefreshAll = async () => {
-    await loadOverview(true);
+    await Promise.all([loadOverview(true), loadTemplates()]);
     if (selectedId !== null) {
       await loadAthleteDetail(selectedId);
     }
@@ -424,6 +480,7 @@ export function CoachSpaceDashboard({ currentUser }: CoachSpaceDashboardProps) {
         rep_max: repMax,
         target_rest_seconds: restSeconds,
         default_weight: defaultWeight,
+        coach_note: draft.coach_note.trim(),
       });
       await refreshAthleteDetailSilently(selectedId);
       setExerciseDrafts((prev) => ({
@@ -456,6 +513,10 @@ export function CoachSpaceDashboard({ currentUser }: CoachSpaceDashboardProps) {
     setExerciseStatusByWorkout((prev) => ({ ...prev, [workoutId]: null }));
     try {
       await api.deleteAthleteExercise(selectedId, exerciseId);
+      if (editingExerciseId === exerciseId) {
+        setEditingExerciseId(null);
+        setEditExerciseDraft(null);
+      }
       await refreshAthleteDetailSilently(selectedId);
     } catch (err) {
       setExerciseStatusByWorkout((prev) => ({
@@ -467,6 +528,207 @@ export function CoachSpaceDashboard({ currentUser }: CoachSpaceDashboardProps) {
       }));
     } finally {
       setDeletingExerciseId(null);
+    }
+  };
+
+  const startEditExercise = (ex: WorkoutExercise) => {
+    setEditingExerciseId(ex.id);
+    setEditExerciseDraft({
+      name: ex.name,
+      equipment_type: ex.equipment_type,
+      sets_count: String(ex.sets_count),
+      rep_min: String(ex.rep_min),
+      rep_max: String(ex.rep_max),
+      target_rest_seconds: String(ex.target_rest_seconds),
+      default_weight: String(ex.default_weight),
+      coach_note: ex.coach_note || '',
+    });
+  };
+
+  const cancelEditExercise = () => {
+    setEditingExerciseId(null);
+    setEditExerciseDraft(null);
+  };
+
+  const handleSaveEditExercise = async (e: React.FormEvent, workoutId: number, exerciseId: number) => {
+    e.preventDefault();
+    if (selectedId === null || !editExerciseDraft) return;
+    const name = editExerciseDraft.name.trim();
+    if (!name) return;
+
+    const setsCount = Math.max(1, parseInt(editExerciseDraft.sets_count, 10) || 4);
+    const repMin = Math.max(1, parseInt(editExerciseDraft.rep_min, 10) || 8);
+    const repMax = Math.max(repMin, parseInt(editExerciseDraft.rep_max, 10) || repMin);
+    const restSeconds = Math.max(0, parseInt(editExerciseDraft.target_rest_seconds, 10) || 0);
+    const parsedWeight = parseFloat(editExerciseDraft.default_weight.replace(',', '.'));
+    const defaultWeight = Number.isFinite(parsedWeight) && parsedWeight >= 0 ? parsedWeight : 0;
+
+    setSavingExerciseId(exerciseId);
+    setExerciseStatusByWorkout((prev) => ({ ...prev, [workoutId]: null }));
+    try {
+      await api.updateAthleteExercise(selectedId, exerciseId, {
+        name,
+        equipment_type: editExerciseDraft.equipment_type,
+        sets_count: setsCount,
+        rep_min: repMin,
+        rep_max: repMax,
+        target_rest_seconds: restSeconds,
+        default_weight: defaultWeight,
+        coach_note: editExerciseDraft.coach_note.trim(),
+      });
+      await refreshAthleteDetailSilently(selectedId);
+      setEditingExerciseId(null);
+      setEditExerciseDraft(null);
+      setExerciseStatusByWorkout((prev) => ({
+        ...prev,
+        [workoutId]: { type: 'ok', text: `Exercice « ${name} » mis à jour.` },
+      }));
+    } catch (err) {
+      setExerciseStatusByWorkout((prev) => ({
+        ...prev,
+        [workoutId]: {
+          type: 'err',
+          text: err instanceof Error ? err.message : "Impossible de modifier cet exercice.",
+        },
+      }));
+    } finally {
+      setSavingExerciseId(null);
+    }
+  };
+
+  const handleAssignTemplate = async () => {
+    if (selectedId === null || !selectedTemplateId) return;
+    const tplId = Number(selectedTemplateId);
+    if (!Number.isFinite(tplId)) return;
+
+    setAssigningTemplate(true);
+    setWorkoutStatus(null);
+    try {
+      const created = await api.assignCoachTemplate(selectedId, tplId);
+      const normalizedCreated = {
+        ...created,
+        exercises: created.exercises ?? [],
+      };
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              workouts: [...prev.workouts, normalizedCreated],
+            }
+          : prev
+      );
+      setExpandedWorkouts((prev) => ({ ...prev, [created.id]: true }));
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              athletes: prev.athletes.map((a) =>
+                a.id === selectedId ? { ...a, workouts_count: a.workouts_count + 1 } : a
+              ),
+            }
+          : prev
+      );
+      setWorkoutStatus({
+        type: 'ok',
+        text: `Modèle « ${created.name} » (${normalizedCreated.exercises.length} exercice${normalizedCreated.exercises.length > 1 ? 's' : ''}) assigné en 1 clic !`,
+      });
+    } catch (err) {
+      setWorkoutStatus({
+        type: 'err',
+        text: err instanceof Error ? err.message : "Impossible d'assigner ce modèle.",
+      });
+    } finally {
+      setAssigningTemplate(false);
+    }
+  };
+
+  const updateTplExercise = (index: number, patch: Partial<NewExerciseDraft>) => {
+    setTplExercises((prev) => prev.map((row, idx) => (idx === index ? { ...row, ...patch } : row)));
+  };
+
+  const addTplExerciseRow = () => {
+    setTplExercises((prev) => [...prev, { ...DEFAULT_EXERCISE_DRAFT }]);
+  };
+
+  const removeTplExerciseRow = (index: number) => {
+    setTplExercises((prev) => (prev.length <= 1 ? prev : prev.filter((_, idx) => idx !== index)));
+  };
+
+  const handleCreateTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = tplName.trim();
+    if (!name) return;
+
+    const preparedExercises: CoachTemplateExercise[] = tplExercises
+      .filter((row) => row.name.trim() !== '')
+      .map((row) => {
+        const setsCount = Math.max(1, parseInt(row.sets_count, 10) || 4);
+        const repMin = Math.max(1, parseInt(row.rep_min, 10) || 8);
+        const repMax = Math.max(repMin, parseInt(row.rep_max, 10) || repMin);
+        const restSeconds = Math.max(0, parseInt(row.target_rest_seconds, 10) || 0);
+        const parsedWeight = parseFloat(row.default_weight.replace(',', '.'));
+        const defaultWeight = Number.isFinite(parsedWeight) && parsedWeight >= 0 ? parsedWeight : 0;
+        return {
+          name: row.name.trim(),
+          equipment_type: row.equipment_type,
+          sets_count: setsCount,
+          rep_min: repMin,
+          rep_max: repMax,
+          rep_unit: 'reps',
+          target_rest_seconds: restSeconds,
+          default_weight: defaultWeight,
+          coach_note: row.coach_note.trim(),
+        };
+      });
+
+    if (preparedExercises.length === 0) {
+      setTplFormStatus({ type: 'err', text: 'Ajoutez au moins un exercice avec un nom.' });
+      return;
+    }
+
+    setCreatingTemplate(true);
+    setTplFormStatus(null);
+    try {
+      const created = await api.createCoachTemplate({
+        name,
+        subtitle: tplSubtitle.trim() || undefined,
+        exercises: preparedExercises,
+      });
+      setTemplates((prev) => [created, ...prev]);
+      setSelectedTemplateId((prev) => prev || String(created.id));
+      setTplName('');
+      setTplSubtitle('');
+      setTplExercises([{ ...DEFAULT_EXERCISE_DRAFT }]);
+      setTplFormStatus({
+        type: 'ok',
+        text: `Modèle « ${created.name} » enregistré (${created.exercises.length} exercice${created.exercises.length > 1 ? 's' : ''}).`,
+      });
+    } catch (err) {
+      setTplFormStatus({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Impossible de créer ce modèle.',
+      });
+    } finally {
+      setCreatingTemplate(false);
+    }
+  };
+
+  const handleDeleteTemplate = async (templateId: number) => {
+    setDeletingTemplateId(templateId);
+    setTemplatesError(null);
+    try {
+      await api.deleteCoachTemplate(templateId);
+      setTemplates((prev) => {
+        const next = prev.filter((t) => t.id !== templateId);
+        setSelectedTemplateId((curr) =>
+          curr === String(templateId) ? (next[0] ? String(next[0].id) : '') : curr
+        );
+        return next;
+      });
+    } catch (err) {
+      setTemplatesError(err instanceof Error ? err.message : 'Impossible de supprimer ce modèle.');
+    } finally {
+      setDeletingTemplateId(null);
     }
   };
 
@@ -540,6 +802,421 @@ export function CoachSpaceDashboard({ currentUser }: CoachSpaceDashboardProps) {
         </div>
       </section>
 
+      {/* Top Sub-Tab Switcher: Mes Élèves vs Mes Modèles (Templates) */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-outline bg-surface-container p-1.5">
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('athletes')}
+          className={`inline-flex flex-1 sm:flex-none items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
+            activeSubTab === 'athletes'
+              ? 'border border-primary/50 bg-primary text-on-primary'
+              : 'border border-transparent text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface'
+          }`}
+        >
+          <Users className="h-3.5 w-3.5" />
+          <span>Mes Élèves</span>
+          <span
+            className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+              activeSubTab === 'athletes'
+                ? 'bg-surface/20 text-on-primary'
+                : 'border border-outline bg-surface text-on-surface-variant'
+            }`}
+          >
+            {overview?.athletes_count ?? 0}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('templates')}
+          className={`inline-flex flex-1 sm:flex-none items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
+            activeSubTab === 'templates'
+              ? 'border border-primary/50 bg-primary text-on-primary'
+              : 'border border-transparent text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface'
+          }`}
+        >
+          <Layers className="h-3.5 w-3.5" />
+          <span>Mes Modèles (Templates)</span>
+          <span
+            className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+              activeSubTab === 'templates'
+                ? 'bg-surface/20 text-on-primary'
+                : 'border border-outline bg-surface text-on-surface-variant'
+            }`}
+          >
+            {templates.length}
+          </span>
+        </button>
+      </div>
+
+      {activeSubTab === 'templates' ? (
+        /* ==================== MES MODÈLES (TEMPLATES) TAB ==================== */
+        <div className="space-y-4">
+          {templatesError && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-error/50 bg-error-container px-4 py-3 text-sm text-on-error-container">
+              <div className="flex items-center gap-2.5">
+                <AlertCircle className="h-4 w-4 shrink-0 text-error" />
+                <span>{templatesError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadTemplates()}
+                className="rounded-md border border-error/40 bg-surface px-3 py-1 text-xs font-semibold text-on-surface hover:bg-surface-container-high"
+              >
+                Réessayer
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
+            {/* LEFT (5 cols): Saved Templates List */}
+            <section className="lg:col-span-5 rounded-xl border border-outline bg-surface-container overflow-hidden">
+              <div className="flex items-center justify-between border-b border-outline px-4 py-3.5">
+                <div className="flex items-center gap-2">
+                  <Layers className="h-4 w-4 text-primary" />
+                  <h2 className="font-headline text-sm font-bold tracking-tight text-on-surface">
+                    Modèles enregistrés ({templates.length})
+                  </h2>
+                </div>
+                <span className="font-mono text-[11px] tabular-nums text-on-surface-variant">
+                  Réutilisables
+                </span>
+              </div>
+
+              {loadingTemplates ? (
+                <div className="p-6 flex items-center gap-3 text-sm text-on-surface-variant">
+                  <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                  <span>Chargement de vos modèles...</span>
+                </div>
+              ) : templates.length === 0 ? (
+                <div className="p-6 text-center space-y-3">
+                  <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full border border-outline bg-surface-container-high text-on-surface-variant">
+                    <Layers className="h-5 w-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <p className="font-headline text-sm font-semibold text-on-surface">
+                      Aucun modèle de séance enregistré
+                    </p>
+                    <p className="text-xs leading-relaxed text-on-surface-variant">
+                      Créez vos séances types (Push, Pull, Legs, Full Body…) à droite pour les
+                      assigner en 1 clic à n&apos;importe quel élève.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div className="divide-y divide-outline">
+                  {templates.map((tpl) => (
+                    <div key={tpl.id} className="p-4 space-y-2.5">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="truncate font-headline text-sm font-bold text-on-surface">
+                              {tpl.name}
+                            </p>
+                            <span className="rounded-full border border-outline bg-surface px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-primary">
+                              {tpl.exercises.length} exercice{tpl.exercises.length > 1 ? 's' : ''}
+                            </span>
+                          </div>
+                          {tpl.subtitle && (
+                            <p className="truncate text-xs text-on-surface-variant">{tpl.subtitle}</p>
+                          )}
+                          <p className="font-mono text-[10px] tabular-nums text-on-surface-variant/80">
+                            Créé le {formatShortDate(tpl.created_at)}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteTemplate(tpl.id)}
+                          disabled={deletingTemplateId === tpl.id}
+                          title="Supprimer ce modèle"
+                          aria-label={`Supprimer le modèle ${tpl.name}`}
+                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-outline bg-surface text-on-surface-variant transition-colors hover:border-error/50 hover:text-error disabled:opacity-50"
+                        >
+                          {deletingTemplateId === tpl.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+
+                      {tpl.exercises.length > 0 && (
+                        <div className="space-y-1.5 rounded-lg border border-outline bg-surface-container-low p-2.5">
+                          {tpl.exercises.map((ex, idx) => (
+                            <div
+                              key={`${tpl.id}-ex-${idx}`}
+                              className="flex flex-col gap-0.5 border-b border-outline/50 pb-1.5 last:border-b-0 last:pb-0"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="truncate font-medium text-on-surface">
+                                  {idx + 1}. {ex.name}
+                                </span>
+                                <span className="shrink-0 font-mono text-[11px] tabular-nums text-on-surface-variant">
+                                  {ex.sets_count}×{ex.rep_min}-{ex.rep_max} ·{' '}
+                                  <span className="text-primary">{formatKg(ex.default_weight)}</span>
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 text-[10px] text-on-surface-variant">
+                                <span>{equipmentLabel(ex.equipment_type)}</span>
+                                <span className="font-mono tabular-nums">
+                                  Repos {formatRestShort(ex.target_rest_seconds)}
+                                </span>
+                                {ex.coach_note && (
+                                  <span className="truncate text-on-primary-container">
+                                    · {ex.coach_note}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* RIGHT (7 cols): Create New Reusable Template Form */}
+            <section className="lg:col-span-7 rounded-xl border border-outline bg-surface-container p-4 sm:p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FileText className="h-4 w-4 text-primary" />
+                  <h2 className="font-headline text-sm font-bold text-on-surface">
+                    Créer un nouveau modèle réutilisable
+                  </h2>
+                </div>
+                <span className="font-mono text-[11px] tabular-nums text-on-surface-variant">
+                  {tplExercises.length} ligne{tplExercises.length > 1 ? 's' : ''}
+                </span>
+              </div>
+
+              <form onSubmit={(e) => void handleCreateTemplate(e)} className="space-y-4">
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <label className="space-y-1">
+                    <span className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-on-surface-variant">
+                      Nom du modèle *
+                    </span>
+                    <input
+                      type="text"
+                      value={tplName}
+                      onChange={(e) => setTplName(e.target.value)}
+                      placeholder="Ex. Upper Body Force"
+                      required
+                      className="w-full rounded-lg border border-outline bg-surface px-3 py-2 text-sm text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-on-surface-variant">
+                      Sous-titre / Focus
+                    </span>
+                    <input
+                      type="text"
+                      value={tplSubtitle}
+                      onChange={(e) => setTplSubtitle(e.target.value)}
+                      placeholder="Ex. Poussée & Tirage · Hypertrophie"
+                      className="w-full rounded-lg border border-outline bg-surface px-3 py-2 text-sm text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none"
+                    />
+                  </label>
+                </div>
+
+                {/* Dynamic Exercises List */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-on-surface-variant">
+                      Exercices du modèle
+                    </p>
+                    <button
+                      type="button"
+                      onClick={addTplExerciseRow}
+                      className="inline-flex items-center gap-1 rounded-md border border-outline bg-surface px-2.5 py-1 text-[11px] font-semibold text-primary transition-colors hover:border-primary/50 hover:bg-surface-container-high"
+                    >
+                      <Plus className="h-3 w-3" />
+                      <span>Ajouter un exercice</span>
+                    </button>
+                  </div>
+
+                  <div className="space-y-3">
+                    {tplExercises.map((row, idx) => (
+                      <div
+                        key={`tpl-draft-${idx}`}
+                        className="rounded-lg border border-outline bg-surface-container-low p-3 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-primary">
+                            Exercice #{idx + 1}
+                          </span>
+                          {tplExercises.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => removeTplExerciseRow(idx)}
+                              title="Retirer cette ligne"
+                              className="inline-flex h-6 w-6 items-center justify-center rounded border border-outline bg-surface text-on-surface-variant hover:border-error/50 hover:text-error"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                          <label className="sm:col-span-7 space-y-1">
+                            <span className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-on-surface-variant">
+                              Nom de l&apos;exercice *
+                            </span>
+                            <input
+                              type="text"
+                              value={row.name}
+                              onChange={(e) => updateTplExercise(idx, { name: e.target.value })}
+                              placeholder="Ex. Développé couché barre"
+                              required
+                              className="w-full rounded-md border border-outline bg-surface px-2.5 py-1.5 text-xs text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none"
+                            />
+                          </label>
+
+                          <label className="sm:col-span-5 space-y-1">
+                            <span className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-on-surface-variant">
+                              Matériel
+                            </span>
+                            <select
+                              value={row.equipment_type}
+                              onChange={(e) =>
+                                updateTplExercise(idx, {
+                                  equipment_type: e.target.value as EquipmentType,
+                                })
+                              }
+                              className="w-full rounded-md border border-outline bg-surface px-2.5 py-1.5 text-xs text-on-surface focus:border-primary focus:outline-none"
+                            >
+                              {EQUIPMENT_TYPE_OPTIONS.map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {equipmentLabel(opt)}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                          <label className="space-y-1">
+                            <span className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-on-surface-variant">
+                              Séries
+                            </span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={20}
+                              value={row.sets_count}
+                              onChange={(e) => updateTplExercise(idx, { sets_count: e.target.value })}
+                              className="w-full rounded-md border border-outline bg-surface px-2.5 py-1.5 font-mono text-xs tabular-nums text-on-surface focus:border-primary focus:outline-none"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-on-surface-variant">
+                              Reps min
+                            </span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={100}
+                              value={row.rep_min}
+                              onChange={(e) => updateTplExercise(idx, { rep_min: e.target.value })}
+                              className="w-full rounded-md border border-outline bg-surface px-2.5 py-1.5 font-mono text-xs tabular-nums text-on-surface focus:border-primary focus:outline-none"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-on-surface-variant">
+                              Reps max
+                            </span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={100}
+                              value={row.rep_max}
+                              onChange={(e) => updateTplExercise(idx, { rep_max: e.target.value })}
+                              className="w-full rounded-md border border-outline bg-surface px-2.5 py-1.5 font-mono text-xs tabular-nums text-on-surface focus:border-primary focus:outline-none"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-on-surface-variant">
+                              Repos (s)
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={15}
+                              value={row.target_rest_seconds}
+                              onChange={(e) =>
+                                updateTplExercise(idx, { target_rest_seconds: e.target.value })
+                              }
+                              className="w-full rounded-md border border-outline bg-surface px-2.5 py-1.5 font-mono text-xs tabular-nums text-on-surface focus:border-primary focus:outline-none"
+                            />
+                          </label>
+                          <label className="col-span-2 sm:col-span-1 space-y-1">
+                            <span className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-on-surface-variant">
+                              Charge (kg)
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={0.5}
+                              value={row.default_weight}
+                              onChange={(e) =>
+                                updateTplExercise(idx, { default_weight: e.target.value })
+                              }
+                              className="w-full rounded-md border border-outline bg-surface px-2.5 py-1.5 font-mono text-xs tabular-nums text-on-surface focus:border-primary focus:outline-none"
+                            />
+                          </label>
+                        </div>
+
+                        <label className="block space-y-1">
+                          <span className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-on-surface-variant">
+                            Consigne technique (coach_note)
+                          </span>
+                          <input
+                            type="text"
+                            value={row.coach_note}
+                            onChange={(e) => updateTplExercise(idx, { coach_note: e.target.value })}
+                            placeholder="Ex. Tempo 3-1-1, coudes à 45°, contrôle excentrique"
+                            className="w-full rounded-md border border-outline bg-surface px-2.5 py-1.5 text-xs text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none"
+                          />
+                        </label>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-outline pt-3">
+                  <div className="min-h-[20px]">
+                    {tplFormStatus && (
+                      <span
+                        className={`text-xs font-medium ${
+                          tplFormStatus.type === 'ok' ? 'text-secondary' : 'text-error'
+                        }`}
+                      >
+                        {tplFormStatus.text}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={creatingTemplate || !tplName.trim()}
+                    className="inline-flex items-center gap-2 rounded-lg border border-primary bg-primary px-4 py-2 text-xs font-semibold text-on-primary transition-colors hover:bg-primary-70 disabled:opacity-50"
+                  >
+                    {creatingTemplate ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Check className="h-3.5 w-3.5" />
+                    )}
+                    <span>Enregistrer le modèle</span>
+                  </button>
+                </div>
+              </form>
+            </section>
+          </div>
+        </div>
+      ) : (
+        /* ==================== MES ÉLÈVES TAB ==================== */
+        <>
       {/* Overview Error */}
       {overviewError && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-error/50 bg-error-container px-4 py-3 text-sm text-on-error-container">
@@ -665,6 +1342,31 @@ export function CoachSpaceDashboard({ currentUser }: CoachSpaceDashboardProps) {
                           {athlete.tier_label}
                         </span>
                       </div>
+
+                      {/* Alert pills: Inactif > 7j & Ready progressions */}
+                      {(athlete.is_inactive_7d || (athlete.ready_progressions_count ?? 0) > 0) && (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                          {athlete.is_inactive_7d && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[10px] font-semibold text-warning">
+                              <AlertTriangle className="h-2.5 w-2.5" />
+                              <span>
+                                Inactif &gt; 7j
+                                {typeof athlete.days_since_last_session === 'number'
+                                  ? ` (${athlete.days_since_last_session}j)`
+                                  : ''}
+                              </span>
+                            </span>
+                          )}
+                          {(athlete.ready_progressions_count ?? 0) > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-secondary/40 bg-secondary-container px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-on-secondary-container">
+                              <span>
+                                ↑ {athlete.ready_progressions_count} prêt
+                                {(athlete.ready_progressions_count ?? 0) > 1 ? 's' : ''}
+                              </span>
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       {/* Weekly progress & Total tonnage */}
                       <div className="mt-3 grid grid-cols-2 gap-3 pt-2.5 border-t border-outline/70">
@@ -926,30 +1628,50 @@ export function CoachSpaceDashboard({ currentUser }: CoachSpaceDashboardProps) {
                     </div>
                   </form>
 
-                  {/* Feedback History */}
-                  <div className="border-t border-outline pt-3 space-y-2">
+                  {/* Bidirectional Chat Thread */}
+                  <div className="border-t border-outline pt-3 space-y-2.5">
                     <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-on-surface-variant">
-                      Historique des notes envoyées
+                      Fil d&apos;échanges (Coach ↔ Élève)
                     </p>
                     {detail.feedback.length === 0 ? (
                       <p className="rounded-lg border border-outline bg-surface-container-low px-3 py-2.5 text-xs text-on-surface-variant">
-                        Aucune note envoyée à cet élève pour l&apos;instant.
+                        Aucun message échangé avec cet élève pour l&apos;instant.
                       </p>
                     ) : (
-                      <div className="max-h-52 space-y-2 overflow-y-auto pr-1">
-                        {detail.feedback.map((note) => (
-                          <div
-                            key={note.id}
-                            className="rounded-lg border border-outline bg-surface-container-low px-3 py-2.5 space-y-1"
-                          >
-                            <p className="text-xs leading-relaxed text-on-surface whitespace-pre-wrap">
-                              {note.message}
-                            </p>
-                            <p className="font-mono text-[10px] tabular-nums text-on-surface-variant">
-                              {formatDateFr(note.created_at)}
-                            </p>
-                          </div>
-                        ))}
+                      <div className="max-h-64 space-y-2.5 overflow-y-auto pr-1">
+                        {[...detail.feedback].reverse().map((note) => {
+                          const isAthlete = note.sender_role === 'athlete';
+                          return (
+                            <div
+                              key={note.id}
+                              className={`flex flex-col ${isAthlete ? 'items-start' : 'items-end'}`}
+                            >
+                              <div
+                                className={`max-w-[85%] rounded-xl border px-3.5 py-2.5 space-y-1 ${
+                                  isAthlete
+                                    ? 'rounded-tl-sm border-secondary/40 bg-secondary-container/50 text-on-surface'
+                                    : 'rounded-tr-sm border-primary/40 bg-primary-container/70 text-on-surface'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-3">
+                                  <span
+                                    className={`text-[10px] font-semibold uppercase tracking-[0.08em] ${
+                                      isAthlete ? 'text-on-secondary-container' : 'text-on-primary-container'
+                                    }`}
+                                  >
+                                    {isAthlete ? detail.athlete.username : 'Vous · Coach'}
+                                  </span>
+                                  <span className="font-mono text-[10px] tabular-nums text-on-surface-variant">
+                                    {formatDateFr(note.created_at)}
+                                  </span>
+                                </div>
+                                <p className="text-xs leading-relaxed text-on-surface whitespace-pre-wrap">
+                                  {note.message}
+                                </p>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1097,6 +1819,58 @@ export function CoachSpaceDashboard({ currentUser }: CoachSpaceDashboardProps) {
                     </span>
                   </div>
 
+                  {/* Quick bar: Assigner un modèle en 1 clic */}
+                  <div className="rounded-lg border border-primary/30 bg-surface-container-low p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.1em] text-primary">
+                        <Layers className="h-3.5 w-3.5" />
+                        <span>Assigner un modèle en 1 clic</span>
+                      </span>
+                      {templates.length === 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveSubTab('templates')}
+                          className="text-[11px] font-semibold text-primary hover:underline"
+                        >
+                          Créer un modèle →
+                        </button>
+                      )}
+                    </div>
+                    {templates.length === 0 ? (
+                      <p className="text-xs text-on-surface-variant">
+                        Aucun modèle enregistré pour le moment. Créez vos séances types dans l&apos;onglet{' '}
+                        <span className="font-semibold text-on-surface">Mes Modèles (Templates)</span>.
+                      </p>
+                    ) : (
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                        <select
+                          value={selectedTemplateId}
+                          onChange={(e) => setSelectedTemplateId(e.target.value)}
+                          className="flex-1 rounded-lg border border-outline bg-surface px-3 py-2 text-xs text-on-surface focus:border-primary focus:outline-none"
+                        >
+                          {templates.map((tpl) => (
+                            <option key={tpl.id} value={String(tpl.id)}>
+                              {tpl.name} ({tpl.exercises.length} exercice{tpl.exercises.length > 1 ? 's' : ''})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => void handleAssignTemplate()}
+                          disabled={assigningTemplate || !selectedTemplateId}
+                          className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-primary bg-primary px-3.5 py-2 text-xs font-semibold text-on-primary transition-colors hover:bg-primary-70 disabled:opacity-50"
+                        >
+                          {assigningTemplate ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Zap className="h-3.5 w-3.5" />
+                          )}
+                          <span>Assigner en 1 clic</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
                   <form
                     onSubmit={(e) => void handleAssignWorkout(e)}
                     className="grid grid-cols-1 gap-2.5 sm:grid-cols-12"
@@ -1220,49 +1994,258 @@ export function CoachSpaceDashboard({ currentUser }: CoachSpaceDashboardProps) {
                                     </p>
                                   ) : (
                                     <div className="space-y-2">
-                                      {exercises.map((ex) => (
-                                        <div
-                                          key={ex.id}
-                                          className="flex items-center justify-between gap-3 rounded-lg border border-outline bg-surface-container px-3 py-2.5"
-                                        >
-                                          <div className="min-w-0 space-y-1">
-                                            <p className="truncate font-headline text-xs font-bold text-on-surface">
-                                              {ex.name}
-                                            </p>
-                                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-on-surface-variant">
-                                              <span className="font-mono font-semibold tabular-nums text-on-surface">
-                                                {ex.sets_count} × {ex.rep_min}-{ex.rep_max}{' '}
-                                                {ex.rep_unit || 'reps'}
-                                              </span>
-                                              <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-                                                <Timer className="h-3 w-3 text-primary" />
-                                                {formatRestShort(ex.target_rest_seconds)}
-                                              </span>
-                                              <span className="rounded border border-outline bg-surface-container-high px-1.5 py-0.5 text-[10px] font-medium text-on-surface-variant">
-                                                {equipmentLabel(ex.equipment_type)}
-                                              </span>
-                                              <span className="font-mono font-semibold tabular-nums text-primary">
-                                                {formatKg(ex.default_weight)}
-                                              </span>
-                                            </div>
-                                          </div>
-
-                                          <button
-                                            type="button"
-                                            onClick={() => void handleDeleteExercise(w.id, ex.id)}
-                                            disabled={deletingExerciseId === ex.id}
-                                            title="Supprimer cet exercice"
-                                            aria-label={`Supprimer ${ex.name}`}
-                                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-outline bg-surface text-on-surface-variant transition-colors hover:border-error/50 hover:text-error disabled:opacity-50"
+                                      {exercises.map((ex) => {
+                                        const isEditingThis =
+                                          editingExerciseId === ex.id && editExerciseDraft !== null;
+                                        return (
+                                          <div
+                                            key={ex.id}
+                                            className="rounded-lg border border-outline bg-surface-container px-3 py-2.5"
                                           >
-                                            {deletingExerciseId === ex.id ? (
-                                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                            {isEditingThis ? (
+                                              <form
+                                                onSubmit={(e) =>
+                                                  void handleSaveEditExercise(e, w.id, ex.id)
+                                                }
+                                                className="space-y-2.5"
+                                              >
+                                                <div className="flex items-center justify-between gap-2">
+                                                  <span className="text-[10px] font-semibold uppercase tracking-[0.1em] text-primary">
+                                                    Modifier l&apos;exercice &amp; consigne technique
+                                                  </span>
+                                                  <button
+                                                    type="button"
+                                                    onClick={cancelEditExercise}
+                                                    className="inline-flex h-6 w-6 items-center justify-center rounded border border-outline bg-surface text-on-surface-variant hover:text-on-surface"
+                                                  >
+                                                    <X className="h-3.5 w-3.5" />
+                                                  </button>
+                                                </div>
+
+                                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                                                  <input
+                                                    type="text"
+                                                    value={editExerciseDraft.name}
+                                                    onChange={(e) =>
+                                                      setEditExerciseDraft((prev) =>
+                                                        prev ? { ...prev, name: e.target.value } : prev
+                                                      )
+                                                    }
+                                                    required
+                                                    className="sm:col-span-7 rounded-md border border-outline bg-surface px-2.5 py-1.5 text-xs text-on-surface focus:border-primary focus:outline-none"
+                                                  />
+                                                  <select
+                                                    value={editExerciseDraft.equipment_type}
+                                                    onChange={(e) =>
+                                                      setEditExerciseDraft((prev) =>
+                                                        prev
+                                                          ? {
+                                                              ...prev,
+                                                              equipment_type: e.target
+                                                                .value as EquipmentType,
+                                                            }
+                                                          : prev
+                                                      )
+                                                    }
+                                                    className="sm:col-span-5 rounded-md border border-outline bg-surface px-2.5 py-1.5 text-xs text-on-surface focus:border-primary focus:outline-none"
+                                                  >
+                                                    {EQUIPMENT_TYPE_OPTIONS.map((opt) => (
+                                                      <option key={opt} value={opt}>
+                                                        {equipmentLabel(opt)}
+                                                      </option>
+                                                    ))}
+                                                  </select>
+                                                </div>
+
+                                                <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                                                  <input
+                                                    type="number"
+                                                    min={1}
+                                                    max={20}
+                                                    value={editExerciseDraft.sets_count}
+                                                    onChange={(e) =>
+                                                      setEditExerciseDraft((prev) =>
+                                                        prev
+                                                          ? { ...prev, sets_count: e.target.value }
+                                                          : prev
+                                                      )
+                                                    }
+                                                    title="Séries"
+                                                    className="rounded-md border border-outline bg-surface px-2 py-1 font-mono text-xs tabular-nums text-on-surface focus:border-primary focus:outline-none"
+                                                  />
+                                                  <input
+                                                    type="number"
+                                                    min={1}
+                                                    max={100}
+                                                    value={editExerciseDraft.rep_min}
+                                                    onChange={(e) =>
+                                                      setEditExerciseDraft((prev) =>
+                                                        prev
+                                                          ? { ...prev, rep_min: e.target.value }
+                                                          : prev
+                                                      )
+                                                    }
+                                                    title="Reps min"
+                                                    className="rounded-md border border-outline bg-surface px-2 py-1 font-mono text-xs tabular-nums text-on-surface focus:border-primary focus:outline-none"
+                                                  />
+                                                  <input
+                                                    type="number"
+                                                    min={1}
+                                                    max={100}
+                                                    value={editExerciseDraft.rep_max}
+                                                    onChange={(e) =>
+                                                      setEditExerciseDraft((prev) =>
+                                                        prev
+                                                          ? { ...prev, rep_max: e.target.value }
+                                                          : prev
+                                                      )
+                                                    }
+                                                    title="Reps max"
+                                                    className="rounded-md border border-outline bg-surface px-2 py-1 font-mono text-xs tabular-nums text-on-surface focus:border-primary focus:outline-none"
+                                                  />
+                                                  <input
+                                                    type="number"
+                                                    min={0}
+                                                    step={15}
+                                                    value={editExerciseDraft.target_rest_seconds}
+                                                    onChange={(e) =>
+                                                      setEditExerciseDraft((prev) =>
+                                                        prev
+                                                          ? {
+                                                              ...prev,
+                                                              target_rest_seconds: e.target.value,
+                                                            }
+                                                          : prev
+                                                      )
+                                                    }
+                                                    title="Repos (s)"
+                                                    className="rounded-md border border-outline bg-surface px-2 py-1 font-mono text-xs tabular-nums text-on-surface focus:border-primary focus:outline-none"
+                                                  />
+                                                  <input
+                                                    type="number"
+                                                    min={0}
+                                                    step={0.5}
+                                                    value={editExerciseDraft.default_weight}
+                                                    onChange={(e) =>
+                                                      setEditExerciseDraft((prev) =>
+                                                        prev
+                                                          ? {
+                                                              ...prev,
+                                                              default_weight: e.target.value,
+                                                            }
+                                                          : prev
+                                                      )
+                                                    }
+                                                    title="Charge (kg)"
+                                                    className="col-span-2 sm:col-span-1 rounded-md border border-outline bg-surface px-2 py-1 font-mono text-xs tabular-nums text-on-surface focus:border-primary focus:outline-none"
+                                                  />
+                                                </div>
+
+                                                <label className="block space-y-1">
+                                                  <span className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-on-surface-variant">
+                                                    Consigne technique (coach_note)
+                                                  </span>
+                                                  <input
+                                                    type="text"
+                                                    value={editExerciseDraft.coach_note}
+                                                    onChange={(e) =>
+                                                      setEditExerciseDraft((prev) =>
+                                                        prev
+                                                          ? { ...prev, coach_note: e.target.value }
+                                                          : prev
+                                                      )
+                                                    }
+                                                    placeholder="Ex. Tempo 3-1-1, coudes à 45°"
+                                                    className="w-full rounded-md border border-outline bg-surface px-2.5 py-1.5 text-xs text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none"
+                                                  />
+                                                </label>
+
+                                                <div className="flex items-center justify-end gap-2">
+                                                  <button
+                                                    type="button"
+                                                    onClick={cancelEditExercise}
+                                                    className="rounded-md border border-outline bg-surface px-2.5 py-1 text-xs font-medium text-on-surface-variant hover:text-on-surface"
+                                                  >
+                                                    Annuler
+                                                  </button>
+                                                  <button
+                                                    type="submit"
+                                                    disabled={savingExerciseId === ex.id}
+                                                    className="inline-flex items-center gap-1.5 rounded-md border border-primary bg-primary px-3 py-1 text-xs font-semibold text-on-primary hover:bg-primary-70 disabled:opacity-50"
+                                                  >
+                                                    {savingExerciseId === ex.id ? (
+                                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                                    ) : (
+                                                      <Check className="h-3 w-3" />
+                                                    )}
+                                                    <span>Enregistrer</span>
+                                                  </button>
+                                                </div>
+                                              </form>
                                             ) : (
-                                              <Trash2 className="h-3.5 w-3.5" />
+                                              <div className="flex items-start justify-between gap-3">
+                                                <div className="min-w-0 space-y-1">
+                                                  <p className="truncate font-headline text-xs font-bold text-on-surface">
+                                                    {ex.name}
+                                                  </p>
+                                                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-on-surface-variant">
+                                                    <span className="font-mono font-semibold tabular-nums text-on-surface">
+                                                      {ex.sets_count} × {ex.rep_min}-{ex.rep_max}{' '}
+                                                      {ex.rep_unit || 'reps'}
+                                                    </span>
+                                                    <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                                                      <Timer className="h-3 w-3 text-primary" />
+                                                      {formatRestShort(ex.target_rest_seconds)}
+                                                    </span>
+                                                    <span className="rounded border border-outline bg-surface-container-high px-1.5 py-0.5 text-[10px] font-medium text-on-surface-variant">
+                                                      {equipmentLabel(ex.equipment_type)}
+                                                    </span>
+                                                    <span className="font-mono font-semibold tabular-nums text-primary">
+                                                      {formatKg(ex.default_weight)}
+                                                    </span>
+                                                  </div>
+                                                  {ex.coach_note && ex.coach_note.trim() !== '' && (
+                                                    <p className="inline-flex items-center gap-1.5 rounded-md border border-primary/30 bg-primary-container/50 px-2 py-0.5 text-[11px] text-on-primary-container">
+                                                      <span className="font-semibold text-primary">
+                                                        Consigne :
+                                                      </span>
+                                                      <span>{ex.coach_note}</span>
+                                                    </p>
+                                                  )}
+                                                </div>
+
+                                                <div className="flex shrink-0 items-center gap-1.5">
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => startEditExercise(ex)}
+                                                    title="Modifier cet exercice / consigne technique"
+                                                    aria-label={`Modifier ${ex.name}`}
+                                                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-outline bg-surface text-on-surface-variant transition-colors hover:border-primary/50 hover:text-primary"
+                                                  >
+                                                    <Pencil className="h-3.5 w-3.5" />
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      void handleDeleteExercise(w.id, ex.id)
+                                                    }
+                                                    disabled={deletingExerciseId === ex.id}
+                                                    title="Supprimer cet exercice"
+                                                    aria-label={`Supprimer ${ex.name}`}
+                                                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-outline bg-surface text-on-surface-variant transition-colors hover:border-error/50 hover:text-error disabled:opacity-50"
+                                                  >
+                                                    {deletingExerciseId === ex.id ? (
+                                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                                    ) : (
+                                                      <Trash2 className="h-3.5 w-3.5" />
+                                                    )}
+                                                  </button>
+                                                </div>
+                                              </div>
                                             )}
-                                          </button>
-                                        </div>
-                                      ))}
+                                          </div>
+                                        );
+                                      })}
                                     </div>
                                   )}
 
@@ -1402,6 +2385,23 @@ export function CoachSpaceDashboard({ currentUser }: CoachSpaceDashboardProps) {
                                       </label>
                                     </div>
 
+                                    <label className="block space-y-1">
+                                      <span className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-on-surface-variant">
+                                        Consigne technique (optionnelle)
+                                      </span>
+                                      <input
+                                        type="text"
+                                        value={draft.coach_note}
+                                        onChange={(e) =>
+                                          updateExerciseDraft(w.id, {
+                                            coach_note: e.target.value,
+                                          })
+                                        }
+                                        placeholder="Ex. Tempo 3-1-1, coudes à 45°"
+                                        className="w-full rounded-md border border-outline bg-surface px-2.5 py-1.5 text-xs text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none"
+                                      />
+                                    </label>
+
                                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                                       <div className="min-h-[18px]">
                                         {exStatus && (
@@ -1516,6 +2516,8 @@ export function CoachSpaceDashboard({ currentUser }: CoachSpaceDashboardProps) {
             ) : null}
           </section>
         </div>
+      )}
+        </>
       )}
     </div>
   );

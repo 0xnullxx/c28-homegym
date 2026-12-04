@@ -1,11 +1,15 @@
 import type {
+  AdminBillingMetrics,
   AdminOverview,
   AdminUserDetail,
   AuditLogEntry,
+  BillingStatus,
   CoachAthleteDetail,
   CoachChatMessage,
   CoachInsightsResponse,
   CoachSpaceOverview,
+  CoachTemplate,
+  CoachTemplateExercise,
   EquipmentItem,
   GlobalAnnouncement,
   LeaderboardEntry,
@@ -44,6 +48,16 @@ export const api = {
     request<{ user: UserProfile }>('/api/auth/login', { method: 'POST', body: JSON.stringify(body) }),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   logoutAll: () => request<{ ok: boolean }>('/api/auth/logout-all', { method: 'POST' }),
+  forgotPassword: (email: string) =>
+    request<{ ok: boolean; message: string; dev_reset_token?: string }>('/api/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+  resetPasswordWithToken: (token: string, new_password: string) =>
+    request<{ ok: boolean }>('/api/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ token, new_password }),
+    }),
   updateProfile: (
     body: Partial<
       Pick<
@@ -123,16 +137,24 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ coach_code }),
     }),
+  sendAthleteReply: (message: string) =>
+    request<{ id: number; message: string; sender_role: 'athlete'; created_at: string }>('/api/profile/coach-reply', {
+      method: 'POST',
+      body: JSON.stringify({ message }),
+    }),
 
   // Coach Space
   getCoachSpaceOverview: () => request<CoachSpaceOverview>('/api/coach-space/overview'),
   getCoachAthleteDetail: (athleteId: number) =>
     request<CoachAthleteDetail>(`/api/coach-space/athletes/${athleteId}`),
   sendAthleteFeedback: (athleteId: number, message: string) =>
-    request<{ id: number; message: string; created_at: string }>(`/api/coach-space/athletes/${athleteId}/feedback`, {
-      method: 'POST',
-      body: JSON.stringify({ message }),
-    }),
+    request<{ id: number; message: string; sender_role: 'coach'; created_at: string }>(
+      `/api/coach-space/athletes/${athleteId}/feedback`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ message }),
+      }
+    ),
   assignAthleteWorkout: (athleteId: number, body: { name: string; subtitle?: string }) =>
     request<Workout>(`/api/coach-space/athletes/${athleteId}/workouts`, {
       method: 'POST',
@@ -145,10 +167,33 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  updateAthleteExercise: (athleteId: number, exerciseId: number, body: Partial<WorkoutExercise>) =>
+    request<WorkoutExercise>(`/api/coach-space/athletes/${athleteId}/exercises/${exerciseId}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
   deleteAthleteExercise: (athleteId: number, exerciseId: number) =>
     request<{ ok: boolean }>(`/api/coach-space/athletes/${athleteId}/exercises/${exerciseId}`, { method: 'DELETE' }),
   unlinkAthlete: (athleteId: number) =>
     request<{ ok: boolean }>(`/api/coach-space/athletes/${athleteId}`, { method: 'DELETE' }),
+
+  // Coach Templates
+  getCoachTemplates: () => request<CoachTemplate[]>('/api/coach-space/templates'),
+  createCoachTemplate: (body: { name: string; subtitle?: string; exercises: CoachTemplateExercise[] }) =>
+    request<CoachTemplate>('/api/coach-space/templates', { method: 'POST', body: JSON.stringify(body) }),
+  deleteCoachTemplate: (templateId: number) =>
+    request<{ ok: boolean }>(`/api/coach-space/templates/${templateId}`, { method: 'DELETE' }),
+  assignCoachTemplate: (athleteId: number, templateId: number) =>
+    request<Workout>(`/api/coach-space/athletes/${athleteId}/assign-template/${templateId}`, { method: 'POST' }),
+
+  // Billing & Quotas
+  getBillingStatus: () => request<BillingStatus>('/api/billing/status'),
+  startCheckout: (plan: 'pro' | 'coach_pro') =>
+    request<{ mode: 'stripe' | 'demo'; checkout_url?: string; user?: UserProfile; message?: string }>(
+      '/api/billing/checkout',
+      { method: 'POST', body: JSON.stringify({ plan }) }
+    ),
+  getAdminBillingMetrics: () => request<AdminBillingMetrics>('/api/billing/admin-metrics'),
 
   // Global Announcement
   getAnnouncement: () => request<GlobalAnnouncement>('/api/announcement'),

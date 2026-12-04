@@ -89,6 +89,33 @@ export function initDatabase(): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS coach_templates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      coach_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      subtitle TEXT DEFAULT '',
+      exercises_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (coach_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS ai_usage (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      month_key TEXT NOT NULL,
+      count INTEGER NOT NULL DEFAULT 0,
+      UNIQUE(user_id, month_key),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS password_reset_tokens (
+      token TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS auth_sessions (
       token TEXT PRIMARY KEY,
       user_id INTEGER NOT NULL,
@@ -205,6 +232,20 @@ export function initDatabase(): void {
   }
   if (!userCols.some((c) => c.name === 'leaderboard_banned')) {
     db.exec('ALTER TABLE users ADD COLUMN leaderboard_banned INTEGER NOT NULL DEFAULT 0');
+  }
+
+  // Safe migrations for workout_exercises & coach_feedback
+  const weCols = db.prepare('PRAGMA table_info(workout_exercises)').all() as Array<{ name: string }>;
+  if (!weCols.some((c) => c.name === 'coach_note')) {
+    db.exec("ALTER TABLE workout_exercises ADD COLUMN coach_note TEXT DEFAULT ''");
+  }
+  if (!weCols.some((c) => c.name === 'muscle_group')) {
+    db.exec("ALTER TABLE workout_exercises ADD COLUMN muscle_group TEXT DEFAULT ''");
+  }
+
+  const fbCols = db.prepare('PRAGMA table_info(coach_feedback)').all() as Array<{ name: string }>;
+  if (!fbCols.some((c) => c.name === 'sender_role')) {
+    db.exec("ALTER TABLE coach_feedback ADD COLUMN sender_role TEXT NOT NULL DEFAULT 'coach'");
   }
 
   // Bootstrap: if users exist and none is admin yet, promote the earliest account to admin

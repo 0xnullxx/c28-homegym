@@ -2,16 +2,19 @@ import React, { useMemo, useState } from 'react';
 import {
   Area,
   AreaChart,
+  Bar,
+  BarChart,
   CartesianGrid,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
-import { Calendar, ChevronDown, ChevronUp, Clock, Dumbbell, Timer, Trash2, TrendingUp } from 'lucide-react';
+import { BarChart3, Calendar, ChevronDown, ChevronUp, Clock, Dumbbell, Timer, Trash2, TrendingUp } from 'lucide-react';
 import type { Session, StatsOverview } from '../types';
 import { formatDateFr, formatDuration, formatKg, formatNumberFr, formatRestShort, formatShortDate } from '../lib/format';
 import { api } from '../lib/api';
+import { MUSCLE_GROUPS, inferMuscleGroup, type MuscleGroup } from '../lib/exerciseCatalog';
 
 interface StatsViewProps {
   stats: StatsOverview | null;
@@ -62,6 +65,38 @@ export const StatsView: React.FC<StatsViewProps> = ({ stats, sessions, onRefresh
     if (!first || first <= 0) return null;
     return ((last - first) / first) * 100;
   }, [activeExerciseStat, metric]);
+
+  const weeklyMuscleVolume = useMemo(() => {
+    const cutoffMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const counts: Record<MuscleGroup, number> = {
+      Pectoraux: 0,
+      Dos: 0,
+      Jambes: 0,
+      Épaules: 0,
+      Bras: 0,
+      'Abdos / Core': 0,
+    };
+
+    for (const session of completedSessions) {
+      const ts = new Date(session.finished_at || session.started_at).getTime();
+      if (!Number.isFinite(ts) || ts < cutoffMs) continue;
+      for (const s of session.sets) {
+        const group = inferMuscleGroup(s.exercise_name);
+        counts[group] += 1;
+      }
+    }
+
+    return MUSCLE_GROUPS.map((group) => ({
+      group,
+      shortLabel: group === 'Abdos / Core' ? 'Core' : group,
+      sets: counts[group],
+    }));
+  }, [completedSessions]);
+
+  const totalWeeklySets = useMemo(
+    () => weeklyMuscleVolume.reduce((acc, item) => acc + item.sets, 0),
+    [weeklyMuscleVolume]
+  );
 
   const handleDeleteSession = async (id: number) => {
     if (!window.confirm("Supprimer cette séance de l'historique ?")) return;
@@ -242,6 +277,64 @@ export const StatsView: React.FC<StatsViewProps> = ({ stats, sessions, onRefresh
         ) : (
           <div className="rounded-xl border border-dashed border-outline bg-surface py-10 text-center text-xs text-on-surface-variant">
             Terminez au moins une séance avec cet exercice pour afficher sa courbe de progression.
+          </div>
+        )}
+      </article>
+
+      {/* Weekly Muscle Volume Card (Last 7 Days) */}
+      <article className="flex flex-col gap-3 rounded-2xl border border-outline bg-surface-container p-4">
+        <header className="flex items-start justify-between gap-2">
+          <div className="flex flex-col gap-0.5">
+            <h2 className="flex items-center gap-1.5 font-title text-base font-semibold text-on-surface">
+              <BarChart3 className="h-4 w-4 text-primary" />
+              Volume hebdomadaire par groupe musculaire
+            </h2>
+            <p className="font-body text-xs text-on-surface-variant">
+              Séries validées sur les 7 derniers jours
+            </p>
+          </div>
+          <span className="inline-flex shrink-0 items-center rounded-full border border-primary/40 bg-primary-container px-2.5 py-1 font-mono text-xs font-semibold text-on-primary-container tabular-nums">
+            {totalWeeklySets} {totalWeeklySets > 1 ? 'séries' : 'série'}
+          </span>
+        </header>
+
+        {totalWeeklySets > 0 ? (
+          <div className="h-52 w-full pt-1">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={weeklyMuscleVolume} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
+                <CartesianGrid stroke="#27272A" strokeDasharray="3 3" vertical={false} />
+                <XAxis
+                  dataKey="shortLabel"
+                  stroke="#A1A1AA"
+                  fontSize={11}
+                  tickLine={false}
+                  axisLine={false}
+                />
+                <YAxis
+                  stroke="#A1A1AA"
+                  fontSize={11}
+                  tickLine={false}
+                  axisLine={false}
+                  allowDecimals={false}
+                />
+                <Tooltip
+                  cursor={{ fill: '#1C1C21' }}
+                  contentStyle={{
+                    backgroundColor: '#09090B',
+                    borderColor: '#27272A',
+                    borderRadius: '12px',
+                    fontSize: '12px',
+                  }}
+                  labelFormatter={(_, payload) => payload?.[0]?.payload?.group || ''}
+                  formatter={(value: number) => [`${value} ${value > 1 ? 'séries' : 'série'}`, 'Volume 7j']}
+                />
+                <Bar dataKey="sets" fill="#F97316" radius={[6, 6, 0, 0]} maxBarSize={36} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-dashed border-outline bg-surface py-8 text-center text-xs text-on-surface-variant">
+            Aucune série terminée au cours des 7 derniers jours.
           </div>
         )}
       </article>

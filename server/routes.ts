@@ -17,6 +17,9 @@ import {
 import { computeLeaderboard, computeUserRank } from './scoring.js';
 import { answerCoachQuestion, buildCoachInsights, type CoachChatMessage } from './coach.js';
 import { adminRouter, getAnnouncement } from './admin.js';
+import { coachSpaceRouter } from './coachSpace.js';
+import { billingRouter, consumeAiQuota } from './billing.js';
+import { passwordResetRouter, rateLimitAuth } from './security.js';
 
 export const apiRouter = Router();
 
@@ -25,7 +28,9 @@ apiRouter.get('/health', (_req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
-// --- Auth (public) ---
+// --- Auth (public, rate-limited) ---
+apiRouter.use('/auth', rateLimitAuth, passwordResetRouter);
+
 apiRouter.get('/auth/me', (req: AuthedRequest, res) => {
   const user = resolveSessionUser(req);
   if (!user) {
@@ -459,10 +464,12 @@ apiRouter.get('/workouts', (req: AuthedRequest, res) => {
     const history = setsByExKey.get(`id:${ex.id}`) || setsByExKey.get(`name:${ex.name}`) || [];
     let readyToProgress = false;
     let lastWeight: number | null = null;
+    let lastSets: Array<{ weight: number; reps: number }> = [];
     if (history.length > 0 && completedSessions.length > 0) {
       const lastSessionId = history[0].session_id;
       const lastSessionSets = history.filter((h) => h.session_id === lastSessionId);
       lastWeight = lastSessionSets[0]?.weight ?? null;
+      lastSets = lastSessionSets.map((s) => ({ weight: s.weight, reps: s.reps }));
       const setsCount = Number(ex.sets_count) || 1;
       const repMax = Number(ex.rep_max) || 1;
       if (lastSessionSets.length >= setsCount && lastSessionSets.every((s) => s.reps >= repMax)) {
@@ -472,6 +479,7 @@ apiRouter.get('/workouts', (req: AuthedRequest, res) => {
     return {
       ...ex,
       last_weight: lastWeight,
+      last_sets: lastSets,
       ready_to_progress: readyToProgress,
     };
   });
@@ -543,6 +551,8 @@ apiRouter.post('/workouts/:id/exercises', (req: AuthedRequest, res) => {
     rep_unit = 'reps',
     target_rest_seconds = 90,
     default_weight = 10,
+    muscle_group = '',
+    coach_note = '',
   } = req.body;
   if (!name?.trim()) {
     res.status(400).json({ error: "Nom d'exercice requis" });
@@ -557,8 +567,8 @@ apiRouter.post('/workouts/:id/exercises', (req: AuthedRequest, res) => {
     .prepare(
       `INSERT INTO workout_exercises (
         workout_id, name, equipment_type, sets_count, rep_min, rep_max, rep_unit,
-        target_rest_seconds, default_weight, sort_order
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        target_rest_seconds, default_weight, muscle_group, coach_note, sort_order
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       workoutId,
@@ -570,6 +580,8 @@ apiRouter.post('/workouts/:id/exercises', (req: AuthedRequest, res) => {
       rep_unit,
       Number(target_rest_seconds),
       Number(default_weight),
+      String(muscle_group || ''),
+      String(coach_note || ''),
       maxOrder + 1
     );
   const created = db.prepare('SELECT * FROM workout_exercises WHERE id = ?').get(info.lastInsertRowid);
@@ -598,6 +610,8 @@ apiRouter.put('/workout-exercises/:id', (req: AuthedRequest, res) => {
     rep_unit,
     target_rest_seconds,
     default_weight,
+    muscle_group,
+    coach_note,
   } = req.body;
   db.prepare(
     `UPDATE workout_exercises
@@ -608,7 +622,9 @@ apiRouter.put('/workout-exercises/:id', (req: AuthedRequest, res) => {
          rep_max = COALESCE(?, rep_max),
          rep_unit = COALESCE(?, rep_unit),
          target_rest_seconds = COALESCE(?, target_rest_seconds),
-         default_weight = COALESCE(?, default_weight)
+         default_weight = COALESCE(?, default_weight),
+         muscle_group = COALESCE(?, muscle_group),
+         coach_note = COALESCE(?, coach_note)
      WHERE id = ?`
   ).run(
     name ?? null,
@@ -619,6 +635,8 @@ apiRouter.put('/workout-exercises/:id', (req: AuthedRequest, res) => {
     rep_unit ?? null,
     target_rest_seconds ?? null,
     default_weight ?? null,
+    muscle_group ?? null,
+    coach_note ?? null,
     id
   );
   const updated = db.prepare('SELECT * FROM workout_exercises WHERE id = ?').get(id);
@@ -1172,15 +1190,43 @@ apiRouter.get('/profile/my-coach', (req: AuthedRequest, res) => {
 
   const feedback = db
     .prepare(
-      `SELECT cf.id, cf.message, cf.created_at, u.username as coach_name
+      `SELECT cf.id, cf.message, cf.sender_role, cf.created_at, u.username as coach_name
        FROM coach_feedback cf
        JOIN users u ON u.id = cf.coach_id
        WHERE cf.athlete_id = ?
-       ORDER BY cf.created_at DESC LIMIT 10`
+       ORDER BY cf.created_at DESC LIMIT 20`
     )
     .all(userId);
 
   res.json({ coach: link, feedback });
+});
+
+apiRouter.post('/profile/coach-reply', (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const message = String(req.body?.message || '').trim();
+  if (!message) {
+    res.status(400).json({ error: 'Message requis' });
+    return;
+  }
+  const link = db
+    .prepare('SELECT coach_id FROM coach_athletes WHERE athlete_id = ? ORDER BY created_at DESC LIMIT 1')
+    .get(userId) as { coach_id: number } | undefined;
+  if (!link) {
+    res.status(404).json({ error: 'Aucun coach rattaché à votre compte' });
+    return;
+  }
+  const createdAt = new Date().toISOString();
+  const info = db
+    .prepare(
+      "INSERT INTO coach_feedback (coach_id, athlete_id, message, sender_role, created_at) VALUES (?, ?, ?, 'athlete', ?)"
+    )
+    .run(link.coach_id, userId, message, createdAt);
+  res.status(201).json({
+    id: Number(info.lastInsertRowid),
+    message,
+    sender_role: 'athlete',
+    created_at: createdAt,
+  });
 });
 
 apiRouter.post('/profile/join-coach', (req: AuthedRequest, res) => {
@@ -1211,7 +1257,13 @@ apiRouter.post('/profile/join-coach', (req: AuthedRequest, res) => {
   res.json({ ok: true, coach_name: coach.username });
 });
 
-// --- Coach Space APIs (coach & admin) ---
+// --- Coach Space APIs (mounted from server/coachSpace.ts) ---
+apiRouter.use('/coach-space', coachSpaceRouter);
+
+// --- Billing & Quotas APIs (mounted from server/billing.ts) ---
+apiRouter.use('/billing', billingRouter);
+
+// --- Legacy inline coach-space routes removed (handled by coachSpaceRouter above) ---
 apiRouter.get('/coach-space/overview', requireRole('coach', 'admin'), (req: AuthedRequest, res) => {
   const coachId = req.user!.id;
   let coachCode = req.user!.coach_code;
@@ -1436,6 +1488,8 @@ apiRouter.post('/coach-space/athletes/:athleteId/workouts/:workoutId/exercises',
     rep_unit = 'reps',
     target_rest_seconds = 90,
     default_weight = 10,
+    muscle_group = '',
+    coach_note = '',
   } = req.body;
   if (!name?.trim()) {
     res.status(400).json({ error: "Nom d'exercice requis" });
@@ -1450,8 +1504,8 @@ apiRouter.post('/coach-space/athletes/:athleteId/workouts/:workoutId/exercises',
     .prepare(
       `INSERT INTO workout_exercises (
         workout_id, name, equipment_type, sets_count, rep_min, rep_max, rep_unit,
-        target_rest_seconds, default_weight, sort_order
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        target_rest_seconds, default_weight, muscle_group, coach_note, sort_order
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       workoutId,
@@ -1463,6 +1517,8 @@ apiRouter.post('/coach-space/athletes/:athleteId/workouts/:workoutId/exercises',
       rep_unit,
       Number(target_rest_seconds),
       Number(default_weight),
+      String(muscle_group || ''),
+      String(coach_note || ''),
       maxOrder + 1
     );
   const created = db.prepare('SELECT * FROM workout_exercises WHERE id = ?').get(info.lastInsertRowid);
@@ -1526,6 +1582,15 @@ apiRouter.post('/coach/chat', async (req: AuthedRequest, res) => {
     res.status(400).json({ error: 'Message requis' });
     return;
   }
+
+  const quota = consumeAiQuota(req.user!.id, req.user!.plan || 'free');
+  if (!quota.allowed) {
+    res.status(429).json({
+      error: `Quota mensuel Coach IA atteint (${quota.used}/${quota.limit} messages sur le plan Gratuit). Passez au plan Pro pour un accès illimité.`,
+    });
+    return;
+  }
+
   const safeHistory = Array.isArray(history)
     ? history.filter(
         (m): m is CoachChatMessage =>

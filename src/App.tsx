@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Flame, Megaphone, Monitor, Settings, WifiOff, X } from 'lucide-react';
 import type {
+  BillingStatus,
   CalculatorMode,
   CoachInsightsResponse,
   EquipmentItem,
@@ -22,12 +23,32 @@ import { StatsView } from './components/StatsView';
 import { SettingsView } from './components/SettingsView';
 import { AuthView } from './components/AuthView';
 import { ProfileView } from './components/ProfileView';
-import { RanksView } from './components/RanksView';
-import { CoachView } from './components/CoachView';
 import { DesktopShell, type DesktopTabId } from './components/DesktopShell';
-import { DesktopDashboard } from './components/DesktopDashboard';
-import { AdminDashboard } from './components/AdminDashboard';
-import { CoachSpaceDashboard } from './components/CoachSpaceDashboard';
+
+const RanksView = lazy(() => import('./components/RanksView').then((m) => ({ default: m.RanksView })));
+const CoachView = lazy(() => import('./components/CoachView').then((m) => ({ default: m.CoachView })));
+const DesktopDashboard = lazy(() =>
+  import('./components/DesktopDashboard').then((m) => ({ default: m.DesktopDashboard }))
+);
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const CoachSpaceDashboard = lazy(() =>
+  import('./components/CoachSpaceDashboard').then((m) => ({ default: m.CoachSpaceDashboard }))
+);
+const LandingPage = lazy(() =>
+  import('./components/LandingPage').then((m) => ({ default: m.LandingPage }))
+);
+const BillingModal = lazy(() =>
+  import('./components/BillingModal').then((m) => ({ default: m.BillingModal }))
+);
+
+const LazyFallback = (
+  <div className="flex flex-col items-center justify-center gap-3 py-24 text-on-surface-variant">
+    <div className="h-7 w-7 animate-spin rounded-full border-2 border-outline border-t-primary" />
+    <span className="text-xs font-medium">Chargement du module…</span>
+  </div>
+);
 
 const REST_TIMER_STORAGE_KEY = 'c28_rest_timer';
 
@@ -83,6 +104,8 @@ export const App: React.FC = () => {
 
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
+  const [authScreenMode, setAuthScreenMode] = useState<'landing' | 'login' | 'register'>('landing');
+  const [showBillingModal, setShowBillingModal] = useState(false);
 
   const [mobileTab, setMobileTab] = useState<TabId>('workouts');
   const [desktopTab, setDesktopTab] = useState<DesktopTabId>('dashboard');
@@ -97,6 +120,7 @@ export const App: React.FC = () => {
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [coachInsights, setCoachInsights] = useState<CoachInsightsResponse | null>(null);
   const [myCoach, setMyCoach] = useState<MyCoachInfo | null>(null);
+  const [billingStatus, setBillingStatus] = useState<BillingStatus | null>(null);
   const [announcement, setAnnouncement] = useState<GlobalAnnouncement | null>(null);
   const [dismissedAnnouncementAt, setDismissedAnnouncementAt] = useState<string | null>(() => {
     try {
@@ -151,7 +175,7 @@ export const App: React.FC = () => {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [eq, pl, wk, sess, active, st, myRank, lb, insights, ann, coachInfo] = await Promise.all([
+      const [eq, pl, wk, sess, active, st, myRank, lb, insights, ann, coachInfo, billing] = await Promise.all([
         api.getEquipment(),
         api.getPlates(),
         api.getWorkouts(),
@@ -163,6 +187,7 @@ export const App: React.FC = () => {
         api.getCoachInsights(),
         api.getAnnouncement().catch(() => null),
         api.getMyCoach().catch(() => null),
+        api.getBillingStatus().catch(() => null),
       ]);
       setEquipment(eq);
       setPlates(pl);
@@ -175,6 +200,7 @@ export const App: React.FC = () => {
       setCoachInsights(insights);
       setAnnouncement(ann);
       setMyCoach(coachInfo);
+      setBillingStatus(billing);
       setOfflineError(false);
     } catch {
       setOfflineError(true);
@@ -263,8 +289,17 @@ export const App: React.FC = () => {
   }
 
   if (!user) {
+    if (authScreenMode === 'landing') {
+      return (
+        <Suspense fallback={LazyFallback}>
+          <LandingPage onGetStarted={(m) => setAuthScreenMode(m)} />
+        </Suspense>
+      );
+    }
     return (
       <AuthView
+        initialMode={authScreenMode}
+        onBackToLanding={() => setAuthScreenMode('landing')}
         onAuthenticated={(u) => {
           setUser(u);
           if (u.role === 'admin') setDesktopTab('admin');
@@ -333,7 +368,7 @@ export const App: React.FC = () => {
             <span className="text-sm font-medium">Chargement du Cockpit C28…</span>
           </div>
         ) : (
-          <>
+          <Suspense fallback={LazyFallback}>
             {desktopTab === 'admin' && user.role === 'admin' && (
               <AdminDashboard currentUser={user} onSelfOrDataChanged={loadAll} />
             )}
@@ -417,6 +452,8 @@ export const App: React.FC = () => {
               <CoachView
                 insightsData={coachInsights}
                 user={user}
+                billingStatus={billingStatus}
+                onOpenBilling={() => setShowBillingModal(true)}
                 onRefresh={loadAll}
                 onNavigate={(tab) => setDesktopTab(tab as DesktopTabId)}
               />
@@ -433,7 +470,20 @@ export const App: React.FC = () => {
                 <ProfileView user={user} onUserUpdated={setUser} onLoggedOut={handleLoggedOut} />
               </div>
             )}
-          </>
+
+            {showBillingModal && (
+              <BillingModal
+                user={user}
+                billingStatus={billingStatus}
+                onClose={() => setShowBillingModal(false)}
+                onUpgraded={async () => {
+                  const { user: refreshed } = await api.getMe();
+                  setUser(refreshed);
+                  await loadAll();
+                }}
+              />
+            )}
+          </Suspense>
         )}
       </DesktopShell>
     );
@@ -580,13 +630,15 @@ export const App: React.FC = () => {
             {mobileTab === 'stats' && <StatsView stats={stats} sessions={sessions} onRefresh={loadAll} />}
 
             {mobileTab === 'ranks' && (
-              <RanksView
-                rank={rank}
-                leaderboard={leaderboard}
-                user={user}
-                onToggleOptIn={handleToggleLeaderboardOptIn}
-                onRefresh={loadAll}
-              />
+              <Suspense fallback={LazyFallback}>
+                <RanksView
+                  rank={rank}
+                  leaderboard={leaderboard}
+                  user={user}
+                  onToggleOptIn={handleToggleLeaderboardOptIn}
+                  onRefresh={loadAll}
+                />
+              </Suspense>
             )}
 
             {mobileTab === 'settings' && (

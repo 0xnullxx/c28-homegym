@@ -1483,14 +1483,25 @@ export function AdminDashboard({ currentUser, onSelfOrDataChanged }: AdminDashbo
               </div>
             </div>
 
-            <a
-              href="/api/admin/db-backup"
-              download
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-primary text-on-primary border border-primary text-xs sm:text-sm font-semibold hover:opacity-90 transition-opacity shrink-0"
-            >
-              <Download className="w-4 h-4" />
-              <span>Télécharger backup complet SQLite (.db)</span>
-            </a>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <a
+                href="/api/billing/admin-export-csv"
+                download
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-surface-container-high text-on-surface border border-outline text-xs sm:text-sm font-semibold hover:border-primary transition-colors shrink-0"
+              >
+                <Download className="w-4 h-4 text-primary" />
+                <span>Exporter CSV utilisateurs</span>
+              </a>
+
+              <a
+                href="/api/admin/db-backup"
+                download
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-primary text-on-primary border border-primary text-xs sm:text-sm font-semibold hover:opacity-90 transition-opacity shrink-0"
+              >
+                <Download className="w-4 h-4" />
+                <span>Backup SQLite (.db)</span>
+              </a>
+            </div>
           </div>
 
           {/* Journal d'Audit Table */}

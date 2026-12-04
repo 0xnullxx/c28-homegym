@@ -4,12 +4,14 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { initDatabase } from './db.js';
 import { apiRouter } from './routes.js';
+import { securityHeaders } from './security.js';
 
 initDatabase();
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
+app.use(securityHeaders);
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json({ limit: '10mb' }));
 

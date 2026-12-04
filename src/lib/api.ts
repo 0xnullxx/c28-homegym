@@ -209,10 +209,23 @@ export const api = {
 
   // Billing & Quotas
   getBillingStatus: () => request<BillingStatus>('/api/billing/status'),
-  startCheckout: (plan: 'pro' | 'coach_pro') =>
-    request<{ mode: 'stripe' | 'demo'; checkout_url?: string; user?: UserProfile; message?: string }>(
+  validatePromoCode: (body: { code: string; plan: 'pro' | 'coach_pro'; interval?: 'monthly' | 'annual' }) =>
+    request<{
+      valid: boolean;
+      code: string;
+      discount_pct: number;
+      label: string;
+      original_price: number;
+      discount_amount: number;
+      final_price: number;
+    }>('/api/billing/validate-promo', { method: 'POST', body: JSON.stringify(body) }),
+  startCheckout: (
+    plan: 'pro' | 'coach_pro',
+    options?: { interval?: 'monthly' | 'annual'; provider?: 'stripe' | 'paypal' | 'promo_free'; promo_code?: string }
+  ) =>
+    request<{ mode: 'stripe' | 'demo' | 'promo_free'; activated?: boolean; checkout_url?: string; user?: UserProfile; message?: string }>(
       '/api/billing/checkout',
-      { method: 'POST', body: JSON.stringify({ plan }) }
+      { method: 'POST', body: JSON.stringify({ plan, ...(options || {}) }) }
     ),
   getAdminBillingMetrics: () => request<AdminBillingMetrics>('/api/billing/admin-metrics'),
 

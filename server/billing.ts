@@ -140,6 +140,30 @@ export function getPlanCapabilities(plan: UserPlan, role: string): PlanCapabilit
   };
 }
 
+export const PROMO_CODES: Record<string, { code: string; discount_pct: number; label: string }> = {
+  BIENVENUE10: {
+    code: 'BIENVENUE10',
+    discount_pct: 10,
+    label: 'Offre de bienvenue (−10 %)',
+  },
+  ADMINLOANN100: {
+    code: 'ADMINLOANN100',
+    discount_pct: 100,
+    label: 'Accès offert (−100 %)',
+  },
+};
+
+function getPlanPrice(plan: 'pro' | 'coach_pro', interval: 'monthly' | 'annual'): number {
+  if (plan === 'pro') return interval === 'annual' ? 45.0 : 4.99;
+  return interval === 'annual' ? 179.0 : 19.99;
+}
+
+export function resolvePromoCode(rawCode?: string) {
+  const key = String(rawCode || '').trim().toUpperCase();
+  if (!key) return null;
+  return PROMO_CODES[key] ?? null;
+}
+
 export const billingRouter = Router();
 billingRouter.use(requireAuth);
 
@@ -170,13 +194,85 @@ billingRouter.get('/status', (req: AuthedRequest, res: Response) => {
   });
 });
 
+billingRouter.post('/validate-promo', (req: AuthedRequest, res: Response) => {
+  const { code, plan = 'pro', interval = 'monthly' } = (req.body || {}) as {
+    code?: string;
+    plan?: 'pro' | 'coach_pro';
+    interval?: 'monthly' | 'annual';
+  };
+  const promo = resolvePromoCode(code);
+  if (!promo) {
+    res.status(404).json({ error: 'Code promo invalide ou expiré.' });
+    return;
+  }
+  const safePlan = plan === 'coach_pro' ? 'coach_pro' : 'pro';
+  const safeInterval = interval === 'annual' ? 'annual' : 'monthly';
+  const originalPrice = getPlanPrice(safePlan, safeInterval);
+  const discountAmount = Math.round(originalPrice * (promo.discount_pct / 100) * 100) / 100;
+  const finalPrice = Math.max(0, Math.round((originalPrice - discountAmount) * 100) / 100);
+
+  res.json({
+    valid: true,
+    code: promo.code,
+    discount_pct: promo.discount_pct,
+    label: promo.label,
+    original_price: originalPrice,
+    discount_amount: discountAmount,
+    final_price: finalPrice,
+  });
+});
+
 billingRouter.post('/checkout', async (req: AuthedRequest, res: Response) => {
   const userId = req.user!.id;
   const freshUser = getSafeUserById(userId) ?? req.user!;
-  const requestedPlan = (req.body as { plan?: unknown } | undefined)?.plan;
+  const body = (req.body || {}) as {
+    plan?: unknown;
+    interval?: 'monthly' | 'annual';
+    provider?: 'stripe' | 'paypal' | 'promo_free';
+    promo_code?: string;
+  };
+  const requestedPlan = body.plan;
+  const interval = body.interval === 'annual' ? 'annual' : 'monthly';
+  const provider = body.provider || 'stripe';
 
   if (requestedPlan !== 'pro' && requestedPlan !== 'coach_pro') {
     res.status(400).json({ error: 'Plan invalide (pro ou coach_pro attendu).' });
+    return;
+  }
+
+  const promo = resolvePromoCode(body.promo_code);
+  const originalPrice = getPlanPrice(requestedPlan, interval);
+  const finalPrice = promo
+    ? Math.max(0, Math.round(originalPrice * (1 - promo.discount_pct / 100) * 100) / 100)
+    : originalPrice;
+
+  // 100% promo code activates the plan immediately for free
+  if (promo && promo.discount_pct === 100 && finalPrice === 0) {
+    db.prepare('UPDATE users SET plan = ? WHERE id = ?').run(requestedPlan, userId);
+    if (requestedPlan === 'coach_pro') {
+      if (freshUser.role === 'user') {
+        db.prepare("UPDATE users SET role = 'coach' WHERE id = ?").run(userId);
+      }
+      if (!freshUser.coach_code) {
+        db.prepare('UPDATE users SET coach_code = ? WHERE id = ?').run(generateCoachCode(userId), userId);
+      }
+    }
+    const updatedUser = getSafeUserById(userId);
+    res.json({
+      mode: 'promo_free',
+      activated: true,
+      user: updatedUser,
+      message: `Code ${promo.code} appliqué (−100 %) — Votre plan ${PLAN_CONFIG[requestedPlan].label} est activé !`,
+    });
+    return;
+  }
+
+  // Stripe & PayPal are intentionally disabled ("bientôt disponible") unless real Stripe keys are configured
+  if (provider === 'paypal') {
+    res.status(501).json({
+      error: 'Le paiement via PayPal n’est pas encore activé. Utilisez un code promo 100 % ou revenez très bientôt !',
+      coming_soon: true,
+    });
     return;
   }
 
@@ -185,6 +281,14 @@ billingRouter.post('/checkout', async (req: AuthedRequest, res: Response) => {
     requestedPlan === 'pro'
       ? process.env.STRIPE_PRICE_PRO?.trim()
       : process.env.STRIPE_PRICE_COACH?.trim();
+
+  if (!stripeSecretKey || !stripePriceId) {
+    res.status(501).json({
+      error: 'Le paiement par carte Stripe n’est pas encore activé. Utilisez un code promo 100 % ou revenez très bientôt !',
+      coming_soon: true,
+    });
+    return;
+  }
 
   if (stripeSecretKey && stripePriceId) {
     try {
@@ -233,32 +337,6 @@ billingRouter.post('/checkout', async (req: AuthedRequest, res: Response) => {
       return;
     }
   }
-
-  // Self-hosted / sandbox mode without Stripe keys: upgrade directly in SQLite
-  if (requestedPlan === 'coach_pro') {
-    const coachCode = freshUser.coach_code || generateCoachCode(userId);
-    if (freshUser.role === 'user') {
-      db.prepare("UPDATE users SET plan = ?, role = 'coach', coach_code = ? WHERE id = ?").run(
-        requestedPlan,
-        coachCode,
-        userId
-      );
-    } else {
-      db.prepare('UPDATE users SET plan = ?, coach_code = COALESCE(coach_code, ?) WHERE id = ?').run(
-        requestedPlan,
-        coachCode,
-        userId
-      );
-    }
-  } else {
-    db.prepare('UPDATE users SET plan = ? WHERE id = ?').run(requestedPlan, userId);
-  }
-
-  res.json({
-    mode: 'demo' as const,
-    user: getSafeUserById(userId),
-    message: 'Mode démo actif (STRIPE_SECRET_KEY non configuré) — Plan activé immédiatement !',
-  });
 });
 
 billingRouter.get('/admin-metrics', requireRole('admin'), (_req: AuthedRequest, res: Response) => {

@@ -1,25 +1,37 @@
 import React, { useEffect, useState } from 'react';
 import { KeyRound, Link2, LogOut, MessageSquare, Save, Shield, Trash2, UserCheck } from 'lucide-react';
-import type { MyCoachInfo, UserProfile } from '../types';
+import type { BillingStatus, MyCoachInfo, UserProfile } from '../types';
 import { api } from '../lib/api';
 import { formatDateFr } from '../lib/format';
 
 interface ProfileViewProps {
   user: UserProfile;
+  billingStatus?: BillingStatus | null;
+  onOpenBilling?: () => void;
   onUserUpdated: (user: UserProfile) => void;
   onLoggedOut: () => void;
 }
 
 const AVATAR_COLORS = ['#F97316', '#10B981', '#3B82F6', '#A855F7', '#EF4444', '#F59E0B'];
 const LEVELS = ['Débutant', 'Intermédiaire', 'Avancé'];
+const MAIN_GOALS = ['Prise de muscle', 'Force', 'Perte de gras', 'Forme & Explosivité'];
 
-export const ProfileView: React.FC<ProfileViewProps> = ({ user, onUserUpdated, onLoggedOut }) => {
+export const ProfileView: React.FC<ProfileViewProps> = ({
+  user,
+  billingStatus,
+  onOpenBilling,
+  onUserUpdated,
+  onLoggedOut,
+}) => {
   const [username, setUsername] = useState(user.username);
   const [email, setEmail] = useState(user.email);
   const [weeklyGoal, setWeeklyGoal] = useState(user.weekly_goal);
   const [bodyWeight, setBodyWeight] = useState(user.body_weight != null ? String(user.body_weight) : '');
   const [level, setLevel] = useState(user.experience_level || 'Intermédiaire');
+  const [mainGoal, setMainGoal] = useState(user.main_goal || 'Prise de muscle');
   const [avatarColor, setAvatarColor] = useState(user.avatar_color || '#F97316');
+  const [emailNotifications, setEmailNotifications] = useState(user.email_notifications !== 0);
+  const [marketingOptIn, setMarketingOptIn] = useState(user.marketing_opt_in === 1);
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -90,7 +102,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ user, onUserUpdated, o
         weekly_goal: weeklyGoal,
         body_weight: bodyWeight.trim() ? parseFloat(bodyWeight) : null,
         experience_level: level,
+        main_goal: mainGoal,
         avatar_color: avatarColor,
+        email_notifications: emailNotifications ? 1 : 0,
+        marketing_opt_in: marketingOptIn ? 1 : 0,
       });
       onUserUpdated(updated);
       showToast('Profil mis à jour avec succès.');
@@ -277,6 +292,58 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ user, onUserUpdated, o
               ))}
             </div>
           </div>
+
+          <div>
+            <label className="mb-1 block font-label text-xs font-semibold text-on-surface-variant">
+              Objectif principal
+            </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              {MAIN_GOALS.map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  onClick={() => setMainGoal(g)}
+                  className={`min-h-[38px] rounded-xl border font-label text-xs font-semibold transition ${
+                    mainGoal === g
+                      ? 'border-primary bg-primary-container text-on-primary-container'
+                      : 'border-outline bg-surface text-on-surface-variant'
+                  }`}
+                >
+                  {g}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2 border-t border-outline pt-3">
+            <label className="block font-label text-xs font-semibold text-on-surface-variant">
+              Préférences emails &amp; confidentialité (anti-spam)
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-outline bg-surface px-3 py-2.5 text-xs">
+              <div>
+                <div className="font-semibold text-on-surface">Notifications par email</div>
+                <div className="text-[11px] text-on-surface-variant">Rappels de séances &amp; résumés hebdo</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={emailNotifications}
+                onChange={(e) => setEmailNotifications(e.target.checked)}
+                className="h-4 w-4 rounded border-outline bg-surface-container text-primary"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-outline bg-surface px-3 py-2.5 text-xs">
+              <div>
+                <div className="font-semibold text-on-surface">Offres &amp; nouveautés C28 (zéro spam)</div>
+                <div className="text-[11px] text-on-surface-variant">Désactivable en 1 clic à tout moment</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={marketingOptIn}
+                onChange={(e) => setMarketingOptIn(e.target.checked)}
+                className="h-4 w-4 rounded border-outline bg-surface-container text-primary"
+              />
+            </label>
+          </div>
         </div>
 
         <button
@@ -288,6 +355,32 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ user, onUserUpdated, o
           Enregistrer mon profil
         </button>
       </form>
+
+      {/* Plan & Abonnement Card */}
+      {onOpenBilling && (
+        <section className="flex items-center justify-between gap-3 rounded-2xl border border-primary/40 bg-primary-container/30 p-4">
+          <div className="min-w-0">
+            <div className="font-label text-[11px] font-semibold text-on-primary-container uppercase">
+              Abonnement actuel
+            </div>
+            <div className="font-headline text-base font-bold text-on-surface">
+              {billingStatus?.plan_label || (user.plan === 'pro' ? 'Athlète Pro' : user.plan === 'coach_pro' ? 'Coach Pro' : 'Gratuit')}
+            </div>
+            {billingStatus?.limits?.max_workouts !== null && billingStatus?.limits?.max_workouts !== undefined && (
+              <div className="mt-0.5 font-mono text-[11px] text-on-surface-variant">
+                Séances : {billingStatus.usage?.workouts_count ?? 0}/{billingStatus.limits.max_workouts} · Coach IA : {billingStatus.ai_quota.used}/{billingStatus.ai_quota.limit}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onOpenBilling}
+            className="shrink-0 rounded-xl bg-primary px-3.5 py-2 font-label text-xs font-semibold text-on-primary transition hover:bg-primary-70 active:scale-95"
+          >
+            Gérer mon plan
+          </button>
+        </section>
+      )}
 
       {/* Mon Coach (Join via Coach Code + Consignes) */}
       <section className="flex flex-col gap-3 rounded-2xl border border-outline bg-surface-container p-4">

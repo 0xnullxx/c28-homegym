@@ -16,8 +16,12 @@ export interface UserProfile {
   weekly_goal: number;
   body_weight: number | null;
   experience_level: string;
+  main_goal?: string;
   avatar_color: string;
   leaderboard_opt_in?: number;
+  email_notifications?: number;
+  marketing_opt_in?: number;
+  terms_accepted_at?: string | null;
   created_at: string;
 }
 
@@ -148,6 +152,15 @@ export interface BillingStatus {
     used: number;
     limit: number | null; // null = unlimited
     remaining: number | null;
+  };
+  limits?: {
+    max_workouts: number | null;
+    ai_messages_per_month: number | null;
+    can_export_json: boolean;
+    has_coach_space: boolean;
+  };
+  usage?: {
+    workouts_count: number;
   };
   stripe_configured: boolean;
 }

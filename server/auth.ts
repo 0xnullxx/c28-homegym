@@ -37,8 +37,12 @@ export interface SafeUser {
   weekly_goal: number;
   body_weight: number | null;
   experience_level: string;
+  main_goal: string;
   avatar_color: string;
   leaderboard_opt_in: number;
+  email_notifications: number;
+  marketing_opt_in: number;
+  terms_accepted_at: string | null;
   created_at: string;
 }
 
@@ -124,7 +128,7 @@ export function clearSession(req: AuthedRequest, res: Response): void {
 export function getSafeUserById(userId: number): SafeUser | null {
   const row = db
     .prepare(
-      `SELECT id, email, username, role, plan, is_suspended, leaderboard_banned, coach_code, weekly_goal, body_weight, experience_level, avatar_color, leaderboard_opt_in, created_at
+      `SELECT id, email, username, role, plan, is_suspended, leaderboard_banned, coach_code, weekly_goal, body_weight, experience_level, main_goal, avatar_color, leaderboard_opt_in, email_notifications, marketing_opt_in, terms_accepted_at, created_at
        FROM users WHERE id = ?`
     )
     .get(userId) as SafeUser | undefined;
@@ -138,7 +142,7 @@ export function resolveSessionUser(req: AuthedRequest): SafeUser | null {
 
   const row = db
     .prepare(
-      `SELECT u.id, u.email, u.username, u.role, u.plan, u.is_suspended, u.leaderboard_banned, u.coach_code, u.weekly_goal, u.body_weight, u.experience_level, u.avatar_color, u.leaderboard_opt_in, u.created_at, s.expires_at
+      `SELECT u.id, u.email, u.username, u.role, u.plan, u.is_suspended, u.leaderboard_banned, u.coach_code, u.weekly_goal, u.body_weight, u.experience_level, u.main_goal, u.avatar_color, u.leaderboard_opt_in, u.email_notifications, u.marketing_opt_in, u.terms_accepted_at, u.created_at, s.expires_at
        FROM auth_sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ?`

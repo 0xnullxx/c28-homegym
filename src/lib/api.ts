@@ -42,8 +42,20 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 export const api = {
   // Auth & Profile
   getMe: () => request<{ user: UserProfile }>('/api/auth/me'),
-  register: (body: { email: string; username: string; password: string; weekly_goal?: number }) =>
-    request<{ user: UserProfile }>('/api/auth/register', { method: 'POST', body: JSON.stringify(body) }),
+  register: (body: {
+    email: string;
+    username: string;
+    password: string;
+    weekly_goal?: number;
+    body_weight?: number | null;
+    experience_level?: string;
+    main_goal?: string;
+    avatar_color?: string;
+    terms_accepted: boolean;
+    email_notifications?: boolean;
+    marketing_opt_in?: boolean;
+    leaderboard_opt_in?: boolean;
+  }) => request<{ user: UserProfile }>('/api/auth/register', { method: 'POST', body: JSON.stringify(body) }),
   login: (body: { email: string; password: string; remember_me?: boolean }) =>
     request<{ user: UserProfile }>('/api/auth/login', { method: 'POST', body: JSON.stringify(body) }),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
@@ -62,7 +74,16 @@ export const api = {
     body: Partial<
       Pick<
         UserProfile,
-        'username' | 'email' | 'weekly_goal' | 'body_weight' | 'experience_level' | 'avatar_color' | 'leaderboard_opt_in'
+        | 'username'
+        | 'email'
+        | 'weekly_goal'
+        | 'body_weight'
+        | 'experience_level'
+        | 'main_goal'
+        | 'avatar_color'
+        | 'leaderboard_opt_in'
+        | 'email_notifications'
+        | 'marketing_opt_in'
       >
     >
   ) => request<{ user: UserProfile }>('/api/profile', { method: 'PUT', body: JSON.stringify(body) }),

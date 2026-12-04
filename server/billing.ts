@@ -106,6 +106,40 @@ function escapeCsvCell(value: unknown): string {
   return str;
 }
 
+export interface PlanCapabilities {
+  max_workouts: number | null; // null = unlimited
+  ai_messages_per_month: number | null; // null = unlimited
+  can_export_json: boolean;
+  has_coach_space: boolean;
+}
+
+export function getPlanCapabilities(plan: UserPlan, role: string): PlanCapabilities {
+  // Admins always have full unlimited access
+  if (role === 'admin' || plan === 'vip' || plan === 'coach_pro') {
+    return {
+      max_workouts: null,
+      ai_messages_per_month: null,
+      can_export_json: true,
+      has_coach_space: role === 'admin' || role === 'coach' || plan === 'coach_pro',
+    };
+  }
+  if (plan === 'pro') {
+    return {
+      max_workouts: null,
+      ai_messages_per_month: null,
+      can_export_json: true,
+      has_coach_space: role === 'coach',
+    };
+  }
+  // Free plan rules
+  return {
+    max_workouts: 3,
+    ai_messages_per_month: 5,
+    can_export_json: false,
+    has_coach_space: role === 'coach',
+  };
+}
+
 export const billingRouter = Router();
 billingRouter.use(requireAuth);
 
@@ -114,11 +148,24 @@ billingRouter.get('/status', (req: AuthedRequest, res: Response) => {
   const freshUser = getSafeUserById(userId) ?? req.user!;
   const plan: UserPlan = (freshUser.plan && freshUser.plan in PLAN_CONFIG ? freshUser.plan : 'free') as UserPlan;
   const config = PLAN_CONFIG[plan];
+  const limits = getPlanCapabilities(plan, freshUser.role);
+  const baseQuota = getUserAiQuota(userId, plan);
+  const aiQuota =
+    freshUser.role === 'admin'
+      ? { used: baseQuota.used, limit: null, remaining: null }
+      : baseQuota;
+  const workoutsCount = (
+    db.prepare('SELECT COUNT(*) as c FROM workouts WHERE user_id = ?').get(userId) as { c: number }
+  ).c;
 
   res.json({
     plan,
     plan_label: config.label,
-    ai_quota: getUserAiQuota(userId, plan),
+    ai_quota: aiQuota,
+    limits,
+    usage: {
+      workouts_count: workoutsCount,
+    },
     stripe_configured: Boolean(process.env.STRIPE_SECRET_KEY),
   });
 });

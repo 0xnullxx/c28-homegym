@@ -399,6 +399,8 @@ export const App: React.FC = () => {
                   activeSession={activeSession}
                   restTimer={restTimer}
                   myCoach={myCoach}
+                  maxWorkouts={billingStatus?.limits?.max_workouts ?? null}
+                  onOpenBilling={() => setShowBillingModal(true)}
                   onRefreshWorkouts={loadAll}
                   onSessionChange={setActiveSession}
                   onRestTimerChange={setRestTimer}
@@ -461,13 +463,25 @@ export const App: React.FC = () => {
 
             {desktopTab === 'settings' && (
               <div className="mx-auto max-w-2xl">
-                <SettingsView equipment={equipment} plates={plates} onRefreshAll={loadAll} />
+                <SettingsView
+                  equipment={equipment}
+                  plates={plates}
+                  canExportJson={billingStatus?.limits?.can_export_json ?? true}
+                  onOpenBilling={() => setShowBillingModal(true)}
+                  onRefreshAll={loadAll}
+                />
               </div>
             )}
 
             {desktopTab === 'profile' && (
               <div className="mx-auto max-w-xl">
-                <ProfileView user={user} onUserUpdated={setUser} onLoggedOut={handleLoggedOut} />
+                <ProfileView
+                  user={user}
+                  billingStatus={billingStatus}
+                  onOpenBilling={() => setShowBillingModal(true)}
+                  onUserUpdated={setUser}
+                  onLoggedOut={handleLoggedOut}
+                />
               </div>
             )}
 
@@ -619,6 +633,8 @@ export const App: React.FC = () => {
                 activeSession={activeSession}
                 restTimer={restTimer}
                 myCoach={myCoach}
+                maxWorkouts={billingStatus?.limits?.max_workouts ?? null}
+                onOpenBilling={() => setShowBillingModal(true)}
                 onRefreshWorkouts={loadAll}
                 onSessionChange={setActiveSession}
                 onRestTimerChange={setRestTimer}
@@ -642,11 +658,38 @@ export const App: React.FC = () => {
             )}
 
             {mobileTab === 'settings' && (
-              <SettingsView equipment={equipment} plates={plates} onRefreshAll={loadAll} />
+              <SettingsView
+                equipment={equipment}
+                plates={plates}
+                canExportJson={billingStatus?.limits?.can_export_json ?? true}
+                onOpenBilling={() => setShowBillingModal(true)}
+                onRefreshAll={loadAll}
+              />
             )}
 
             {mobileTab === 'profile' && (
-              <ProfileView user={user} onUserUpdated={setUser} onLoggedOut={handleLoggedOut} />
+              <ProfileView
+                user={user}
+                billingStatus={billingStatus}
+                onOpenBilling={() => setShowBillingModal(true)}
+                onUserUpdated={setUser}
+                onLoggedOut={handleLoggedOut}
+              />
+            )}
+
+            {showBillingModal && (
+              <Suspense fallback={LazyFallback}>
+                <BillingModal
+                  user={user}
+                  billingStatus={billingStatus}
+                  onClose={() => setShowBillingModal(false)}
+                  onUpgraded={async () => {
+                    const { user: refreshed } = await api.getMe();
+                    setUser(refreshed);
+                    await loadAll();
+                  }}
+                />
+              </Suspense>
             )}
           </>
         )}

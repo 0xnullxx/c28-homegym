@@ -39,6 +39,8 @@ interface WorkoutsViewProps {
   activeSession: Session | null;
   restTimer: ActiveRestTimer | null;
   myCoach?: MyCoachInfo | null;
+  maxWorkouts?: number | null;
+  onOpenBilling?: () => void;
   onRefreshWorkouts: () => Promise<void>;
   onSessionChange: (session: Session | null) => void;
   onRestTimerChange: (timer: ActiveRestTimer | null) => void;
@@ -63,6 +65,8 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
   activeSession,
   restTimer,
   myCoach,
+  maxWorkouts = null,
+  onOpenBilling,
   onRefreshWorkouts,
   onSessionChange,
   onRestTimerChange,
@@ -715,12 +719,28 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
             })}
             <button
               type="button"
-              onClick={() => setShowAddWorkout(true)}
+              onClick={() => {
+                if (maxWorkouts !== null && workouts.length >= maxWorkouts) {
+                  if (onOpenBilling) {
+                    onOpenBilling();
+                  } else {
+                    window.alert(
+                      `Limite de ${maxWorkouts} séances atteinte sur le plan Gratuit. Passez Athlète Pro pour des séances illimitées.`
+                    );
+                  }
+                  return;
+                }
+                setShowAddWorkout(true);
+              }}
               aria-label="Nouvelle séance"
               className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-full border border-dashed border-outline-variant bg-surface-container px-3 py-2 font-label text-xs font-semibold text-primary transition hover:border-primary active:scale-95"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>Nouvelle</span>
+              <span>
+                {maxWorkouts !== null && workouts.length >= maxWorkouts
+                  ? `Limite (${workouts.length}/${maxWorkouts}) · Pro`
+                  : 'Nouvelle'}
+              </span>
             </button>
           </section>
 

@@ -7,6 +7,8 @@ import { formatNumberFr } from '../lib/format';
 interface SettingsViewProps {
   equipment: EquipmentItem[];
   plates: PlateItem[];
+  canExportJson?: boolean;
+  onOpenBilling?: () => void;
   onRefreshAll: () => Promise<void>;
 }
 
@@ -55,7 +57,13 @@ const QUICK_PLATES: Array<{ weight: number; quantity: number; color: string }> =
   { weight: 0.5, quantity: 4, color: '#D4D4D8' },
 ];
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ equipment, plates, onRefreshAll }) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  equipment,
+  plates,
+  canExportJson = true,
+  onOpenBilling,
+  onRefreshAll,
+}) => {
   const [eqDrafts, setEqDrafts] = useState<Record<string, EquipmentItem>>(() =>
     Object.fromEntries(equipment.map((e) => [e.id, { ...e }]))
   );
@@ -454,26 +462,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ equipment, plates, o
 
       {/* JSON Backup & Restore */}
       <section className="rounded-2xl border border-outline bg-surface-container p-4">
-        <h2 className="mb-3 font-headline text-sm font-bold tracking-wider text-primary uppercase">
-          Sauvegarde &amp; Restauration (JSON)
-        </h2>
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h2 className="font-headline text-sm font-bold tracking-wider text-primary uppercase">
+            Sauvegarde &amp; Restauration (JSON)
+          </h2>
+          {!canExportJson && (
+            <span className="rounded-full border border-primary/40 bg-primary-container px-2 py-0.5 font-label text-[10px] font-bold text-on-primary-container uppercase">
+              Athlète Pro
+            </span>
+          )}
+        </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <button
             type="button"
-            onClick={handleExport}
+            onClick={() => {
+              if (!canExportJson) {
+                onOpenBilling?.();
+                return;
+              }
+              void handleExport();
+            }}
             className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-outline bg-surface-container-high px-4 font-label text-xs font-semibold text-on-surface transition hover:border-primary active:scale-95"
           >
             <Download className="h-4 w-4 text-primary" />
-            Exporter la base JSON
+            {canExportJson ? 'Exporter la base JSON' : 'Exporter JSON (Pro)'}
           </button>
 
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => {
+              if (!canExportJson) {
+                onOpenBilling?.();
+                return;
+              }
+              fileInputRef.current?.click();
+            }}
             className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-outline bg-surface-container-high px-4 font-label text-xs font-semibold text-on-surface transition hover:border-secondary active:scale-95"
           >
             <Upload className="h-4 w-4 text-secondary" />
-            Importer une sauvegarde
+            {canExportJson ? 'Importer une sauvegarde' : 'Importer JSON (Pro)'}
           </button>
           <input
             ref={fileInputRef}

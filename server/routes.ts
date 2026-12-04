@@ -18,7 +18,7 @@ import { computeLeaderboard, computeUserRank } from './scoring.js';
 import { answerCoachQuestion, buildCoachInsights, type CoachChatMessage } from './coach.js';
 import { adminRouter, getAnnouncement } from './admin.js';
 import { coachSpaceRouter } from './coachSpace.js';
-import { billingRouter, consumeAiQuota } from './billing.js';
+import { billingRouter, consumeAiQuota, getPlanCapabilities } from './billing.js';
 import { passwordResetRouter, rateLimitAuth } from './security.js';
 
 export const apiRouter = Router();
@@ -41,12 +41,32 @@ apiRouter.get('/auth/me', (req: AuthedRequest, res) => {
 });
 
 apiRouter.post('/auth/register', (req, res) => {
-  const { email, username, password, weekly_goal = 3, role = 'user' } = req.body as {
+  const {
+    email,
+    username,
+    password,
+    weekly_goal = 3,
+    body_weight = null,
+    experience_level = 'Intermédiaire',
+    main_goal = 'Prise de muscle',
+    avatar_color = '#F97316',
+    terms_accepted = false,
+    email_notifications = true,
+    marketing_opt_in = false,
+    leaderboard_opt_in = true,
+  } = req.body as {
     email?: string;
     username?: string;
     password?: string;
     weekly_goal?: number;
-    role?: string;
+    body_weight?: number | null;
+    experience_level?: string;
+    main_goal?: string;
+    avatar_color?: string;
+    terms_accepted?: boolean;
+    email_notifications?: boolean;
+    marketing_opt_in?: boolean;
+    leaderboard_opt_in?: boolean;
   };
 
   const cleanEmail = (email || '').trim().toLowerCase();
@@ -65,6 +85,10 @@ apiRouter.post('/auth/register', (req, res) => {
     res.status(400).json({ error: 'Le mot de passe doit contenir au moins 6 caractères' });
     return;
   }
+  if (!terms_accepted) {
+    res.status(400).json({ error: 'Vous devez accepter les CGU et la Politique de confidentialité pour créer un compte.' });
+    return;
+  }
 
   const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
   if (existing) {
@@ -75,6 +99,7 @@ apiRouter.post('/auth/register', (req, res) => {
   const passwordHash = hashPassword(rawPass);
   const createdAt = new Date().toISOString();
   const goal = Math.min(7, Math.max(1, Number(weekly_goal) || 3));
+  const cleanWeight = body_weight != null && Number(body_weight) > 0 ? Number(body_weight) : null;
 
   const userCount = (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c;
   // First account ever becomes admin; all subsequent public signups start as 'user' (admin promotes coaches)
@@ -82,10 +107,28 @@ apiRouter.post('/auth/register', (req, res) => {
 
   const info = db
     .prepare(
-      `INSERT INTO users (email, username, password_hash, role, weekly_goal, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
+      `INSERT INTO users (
+        email, username, password_hash, role, weekly_goal, body_weight,
+        experience_level, main_goal, avatar_color, leaderboard_opt_in,
+        email_notifications, marketing_opt_in, terms_accepted_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(cleanEmail, cleanName, passwordHash, assignedRole, goal, createdAt);
+    .run(
+      cleanEmail,
+      cleanName,
+      passwordHash,
+      assignedRole,
+      goal,
+      cleanWeight,
+      experience_level || 'Intermédiaire',
+      main_goal || 'Prise de muscle',
+      avatar_color || '#F97316',
+      leaderboard_opt_in ? 1 : 0,
+      email_notifications ? 1 : 0,
+      marketing_opt_in ? 1 : 0,
+      createdAt,
+      createdAt
+    );
 
   const userId = Number(info.lastInsertRowid);
   if (assignedRole === 'admin') {
@@ -141,28 +184,37 @@ apiRouter.use(requireAuth);
 // --- Profile ---
 apiRouter.put('/profile', (req: AuthedRequest, res) => {
   const userId = req.user!.id;
-  const { username, email, weekly_goal, body_weight, experience_level, avatar_color, leaderboard_opt_in } = req.body as {
+  const {
+    username,
+    email,
+    weekly_goal,
+    body_weight,
+    experience_level,
+    main_goal,
+    avatar_color,
+    leaderboard_opt_in,
+    email_notifications,
+    marketing_opt_in,
+  } = req.body as {
     username?: string;
     email?: string;
     weekly_goal?: number;
     body_weight?: number | null;
     experience_level?: string;
+    main_goal?: string;
     avatar_color?: string;
     leaderboard_opt_in?: number | boolean;
+    email_notifications?: number | boolean;
+    marketing_opt_in?: number | boolean;
   };
 
   const cleanEmail = email !== undefined ? email.trim().toLowerCase() : undefined;
   const cleanName = username !== undefined ? username.trim() : undefined;
-  const optInVal =
-    leaderboard_opt_in === undefined
-      ? null
-      : typeof leaderboard_opt_in === 'boolean'
-        ? leaderboard_opt_in
-          ? 1
-          : 0
-        : Number(leaderboard_opt_in)
-          ? 1
-          : 0;
+  const toOptInt = (v: number | boolean | undefined) =>
+    v === undefined ? null : typeof v === 'boolean' ? (v ? 1 : 0) : Number(v) ? 1 : 0;
+  const optInVal = toOptInt(leaderboard_opt_in);
+  const emailNotifVal = toOptInt(email_notifications);
+  const marketingVal = toOptInt(marketing_opt_in);
 
   if (cleanEmail !== undefined && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
     res.status(400).json({ error: 'Adresse email invalide' });
@@ -181,8 +233,11 @@ apiRouter.put('/profile', (req: AuthedRequest, res) => {
            weekly_goal = COALESCE(?, weekly_goal),
            body_weight = ?,
            experience_level = COALESCE(?, experience_level),
+           main_goal = COALESCE(?, main_goal),
            avatar_color = COALESCE(?, avatar_color),
-           leaderboard_opt_in = COALESCE(?, leaderboard_opt_in)
+           leaderboard_opt_in = COALESCE(?, leaderboard_opt_in),
+           email_notifications = COALESCE(?, email_notifications),
+           marketing_opt_in = COALESCE(?, marketing_opt_in)
        WHERE id = ?`
     ).run(
       cleanName ?? null,
@@ -190,8 +245,11 @@ apiRouter.put('/profile', (req: AuthedRequest, res) => {
       weekly_goal !== undefined ? Math.min(7, Math.max(1, Number(weekly_goal) || 3)) : null,
       body_weight === undefined ? req.user!.body_weight : body_weight === null || body_weight === ('' as unknown) ? null : Number(body_weight),
       experience_level ?? null,
+      main_goal ?? null,
       avatar_color ?? null,
       optInVal,
+      emailNotifVal,
+      marketingVal,
       userId
     );
     const updated = getSafeUserById(userId);
@@ -499,6 +557,19 @@ apiRouter.post('/workouts/load-templates', (req: AuthedRequest, res) => {
 
 apiRouter.post('/workouts', (req: AuthedRequest, res) => {
   const userId = req.user!.id;
+  const caps = getPlanCapabilities(req.user!.plan || 'free', req.user!.role);
+  if (caps.max_workouts !== null) {
+    const currentCount = (
+      db.prepare('SELECT COUNT(*) as c FROM workouts WHERE user_id = ?').get(userId) as { c: number }
+    ).c;
+    if (currentCount >= caps.max_workouts) {
+      res.status(403).json({
+        error: `Limite de ${caps.max_workouts} séances atteinte sur le plan Gratuit. Passez Athlète Pro pour créer des séances illimitées.`,
+        upgrade_required: true,
+      });
+      return;
+    }
+  }
   const { name, subtitle } = req.body;
   if (!name?.trim()) {
     res.status(400).json({ error: 'Nom requis' });
@@ -999,6 +1070,14 @@ apiRouter.get('/stats/overview', (req: AuthedRequest, res) => {
 
 // --- Backup Export / Import / Reset (strictly scoped to current user) ---
 apiRouter.get('/backup/export', (req: AuthedRequest, res) => {
+  const caps = getPlanCapabilities(req.user!.plan || 'free', req.user!.role);
+  if (!caps.can_export_json) {
+    res.status(403).json({
+      error: "L'export JSON intégral est réservé aux membres Athlète Pro & Coach Pro.",
+      upgrade_required: true,
+    });
+    return;
+  }
   const userId = req.user!.id;
   const payload = {
     version: 2,
@@ -1040,6 +1119,14 @@ apiRouter.get('/backup/export', (req: AuthedRequest, res) => {
 });
 
 apiRouter.post('/backup/import', (req: AuthedRequest, res) => {
+  const caps = getPlanCapabilities(req.user!.plan || 'free', req.user!.role);
+  if (!caps.can_export_json) {
+    res.status(403).json({
+      error: "L'import de sauvegarde JSON est réservé aux membres Athlète Pro & Coach Pro.",
+      upgrade_required: true,
+    });
+    return;
+  }
   const userId = req.user!.id;
   const data = req.body?.data;
   if (!data || !Array.isArray(data.equipment) || !Array.isArray(data.plates)) {
@@ -1583,12 +1670,15 @@ apiRouter.post('/coach/chat', async (req: AuthedRequest, res) => {
     return;
   }
 
-  const quota = consumeAiQuota(req.user!.id, req.user!.plan || 'free');
-  if (!quota.allowed) {
-    res.status(429).json({
-      error: `Quota mensuel Coach IA atteint (${quota.used}/${quota.limit} messages sur le plan Gratuit). Passez au plan Pro pour un accès illimité.`,
-    });
-    return;
+  if (req.user!.role !== 'admin') {
+    const quota = consumeAiQuota(req.user!.id, req.user!.plan || 'free');
+    if (!quota.allowed) {
+      res.status(429).json({
+        error: `Quota mensuel Coach IA atteint (${quota.used}/${quota.limit} messages sur le plan Gratuit). Passez au plan Pro pour un accès illimité.`,
+        upgrade_required: true,
+      });
+      return;
+    }
   }
 
   const safeHistory = Array.isArray(history)

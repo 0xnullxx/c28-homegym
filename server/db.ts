@@ -233,6 +233,18 @@ export function initDatabase(): void {
   if (!userCols.some((c) => c.name === 'leaderboard_banned')) {
     db.exec('ALTER TABLE users ADD COLUMN leaderboard_banned INTEGER NOT NULL DEFAULT 0');
   }
+  if (!userCols.some((c) => c.name === 'main_goal')) {
+    db.exec("ALTER TABLE users ADD COLUMN main_goal TEXT DEFAULT 'Prise de muscle'");
+  }
+  if (!userCols.some((c) => c.name === 'terms_accepted_at')) {
+    db.exec('ALTER TABLE users ADD COLUMN terms_accepted_at TEXT');
+  }
+  if (!userCols.some((c) => c.name === 'email_notifications')) {
+    db.exec('ALTER TABLE users ADD COLUMN email_notifications INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!userCols.some((c) => c.name === 'marketing_opt_in')) {
+    db.exec('ALTER TABLE users ADD COLUMN marketing_opt_in INTEGER NOT NULL DEFAULT 0');
+  }
 
   // Safe migrations for workout_exercises & coach_feedback
   const weCols = db.prepare('PRAGMA table_info(workout_exercises)').all() as Array<{ name: string }>;

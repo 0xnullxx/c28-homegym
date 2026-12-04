@@ -28,6 +28,7 @@ import {
   Shield,
   ShieldAlert,
   ShieldOff,
+  Ticket,
   Trash2,
   Trophy,
   UserCheck,
@@ -47,6 +48,7 @@ import {
   YAxis,
 } from 'recharts';
 import { api } from '../lib/api';
+import { AdminPromosTab } from './AdminPromosTab';
 import {
   equipmentLabel,
   formatDateFr,
@@ -70,7 +72,7 @@ export interface AdminDashboardProps {
   onSelfOrDataChanged?: () => Promise<void>;
 }
 
-type AdminTab = 'overview' | 'users' | 'broadcast' | 'system';
+type AdminTab = 'overview' | 'users' | 'promos' | 'broadcast' | 'system';
 type UserFilter = 'all' | UserRole | 'suspended';
 
 interface ToastState {
@@ -497,6 +499,7 @@ export function AdminDashboard({ currentUser, onSelfOrDataChanged }: AdminDashbo
       icon: Users,
       badge: summary ? String(summary.total_users) : undefined,
     },
+    { id: 'promos', label: 'Codes Promo', icon: Ticket },
     {
       id: 'broadcast',
       label: 'Annonce globale',
@@ -1566,6 +1569,11 @@ export function AdminDashboard({ currentUser, onSelfOrDataChanged }: AdminDashbo
           </div>
         </div>
       )}
+
+      {/* =================================================================== */}
+      {/* TAB 5 — CODES PROMO                                                 */}
+      {/* =================================================================== */}
+      {activeTab === 'promos' && <AdminPromosTab onNotify={showToast} />}
 
       {/* =================================================================== */}
       {/* FICHE UTILISATEUR DRAWER / MODAL                                    */}

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  CloudUpload,
   Dumbbell,
   Edit3,
   Flame,
@@ -14,23 +15,70 @@ import {
   Minus,
   Play,
   Plus,
+  RefreshCw,
   Send,
   SkipForward,
   Square,
   Sun,
   Timer,
   Trash2,
+  Volume2,
+  VolumeX,
+  WifiOff,
   X,
 } from 'lucide-react';
-import type { CalculatorMode, EquipmentType, MyCoachInfo, Session, Workout, WorkoutExercise } from '../types';
+import type { CalculatorMode, EquipmentType, MyCoachInfo, Session, SessionSet, Workout, WorkoutExercise } from '../types';
 import { api } from '../lib/api';
 import { equipmentLabel, formatDateFr, formatDuration, formatKg, formatRestShort } from '../lib/format';
 import { EXERCISE_CATALOG, MUSCLE_GROUPS, inferMuscleGroup, type MuscleGroup } from '../lib/exerciseCatalog';
+import { enqueueOfflineRequest, isNetworkError, useOfflineSync } from '../lib/offlineQueue';
+import type { ShareCardPR } from '../lib/shareCardGenerator';
 import { SessionSummaryModal, type SessionSummaryData } from './SessionSummaryModal';
+
+const REST_SOUND_STORAGE_KEY = 'c28_rest_sound_enabled';
+
+function playRestCompleteAlert(): void {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (AudioCtx) {
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const playBeep = (startOffset: number, freq: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + startOffset);
+        gain.gain.setValueAtTime(0.001, now + startOffset);
+        gain.gain.exponentialRampToValueAtTime(0.18, now + startOffset + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + startOffset + 0.16);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + startOffset);
+        osc.stop(now + startOffset + 0.17);
+      };
+      // Clean short double-beep
+      playBeep(0, 880);
+      playBeep(0.2, 1174.66);
+      window.setTimeout(() => {
+        ctx.close().catch(() => {});
+      }, 600);
+    }
+  } catch {
+    // Ignore Web Audio restrictions
+  }
+  try {
+    navigator.vibrate?.([200, 100, 200]);
+  } catch {
+    // Ignore vibration errors
+  }
+}
 
 export interface ActiveRestTimer {
   startedAt: number;
   targetSeconds: number;
+  endAt?: number;
   exerciseName: string;
 }
 
@@ -89,6 +137,41 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const [finishedSummary, setFinishedSummary] = useState<SessionSummaryData | null>(null);
+  const [restSoundEnabled, setRestSoundEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(REST_SOUND_STORAGE_KEY);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const alertedRestKeyRef = useRef<string | null>(null);
+
+  const handleOfflineSynced = useCallback(() => {
+    void onRefreshWorkouts();
+    void api
+      .getActiveSession()
+      .then((refreshed) => {
+        onSessionChange(refreshed);
+      })
+      .catch(() => {
+        // Ignore if session refresh fails transiently
+      });
+  }, [onRefreshWorkouts, onSessionChange]);
+
+  const { isOnline, pendingCount, isSyncing, syncNow } = useOfflineSync(handleOfflineSynced);
+
+  const toggleRestSound = () => {
+    setRestSoundEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(REST_SOUND_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const [exForm, setExForm] = useState({
     name: '',
@@ -110,8 +193,21 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
 
   useEffect(() => {
     if (!activeSession && !restTimer) return;
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
+    const syncNowMs = () => setNowMs(Date.now());
+    syncNowMs();
+    const id = window.setInterval(syncNowMs, 500);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncNowMs();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', syncNowMs);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', syncNowMs);
+    };
   }, [activeSession, restTimer]);
 
   // Wake Lock API: keep screen awake while a session is active
@@ -199,8 +295,42 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
     ? Math.max(0, Math.floor((nowMs - new Date(activeSession.started_at).getTime()) / 1000))
     : 0;
 
+  const restEndAt = restTimer
+    ? restTimer.endAt ?? restTimer.startedAt + restTimer.targetSeconds * 1000
+    : 0;
   const restElapsedSeconds = restTimer ? Math.max(0, Math.floor((nowMs - restTimer.startedAt) / 1000)) : 0;
-  const restOvertime = restTimer ? restElapsedSeconds > restTimer.targetSeconds : false;
+  const restRemainingSeconds = restTimer ? Math.max(0, Math.ceil((restEndAt - nowMs) / 1000)) : 0;
+  const restOvertimeSeconds = restTimer && nowMs > restEndAt ? Math.floor((nowMs - restEndAt) / 1000) : 0;
+  const restOvertime = restTimer ? nowMs >= restEndAt : false;
+
+  useEffect(() => {
+    if (!restTimer) {
+      alertedRestKeyRef.current = null;
+      return;
+    }
+    const timerKey = `${restTimer.startedAt}:${restEndAt}`;
+    if (nowMs >= restEndAt && alertedRestKeyRef.current !== timerKey) {
+      alertedRestKeyRef.current = timerKey;
+      if (restSoundEnabled) {
+        playRestCompleteAlert();
+      }
+    }
+  }, [restTimer, restEndAt, nowMs, restSoundEnabled]);
+
+  const handleAdjustRestTimer = (deltaSeconds: number) => {
+    if (!restTimer) return;
+    const now = Date.now();
+    const currentEndAt = restTimer.endAt ?? restTimer.startedAt + restTimer.targetSeconds * 1000;
+    const baseEnd = deltaSeconds > 0 && currentEndAt < now ? now : currentEndAt;
+    const nextEndAt = Math.max(restTimer.startedAt + 5000, baseEnd + deltaSeconds * 1000);
+    const nextTargetSeconds = Math.max(5, Math.round((nextEndAt - restTimer.startedAt) / 1000));
+    onRestTimerChange({
+      ...restTimer,
+      targetSeconds: nextTargetSeconds,
+      endAt: nextEndAt,
+    });
+    setNowMs(now);
+  };
 
   const activeSessionAvgRest = useMemo(() => {
     if (!activeSession) return 0;
@@ -275,13 +405,62 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
     }
   };
 
+  const computeSessionPRs = (session: Session, workout: Workout | null): ShareCardPR[] => {
+    if (!workout) return [];
+    const prs: ShareCardPR[] = [];
+    const bestByExercise = new Map<string, { weight: number; reps: number }>();
+
+    for (const s of session.sets) {
+      const current = bestByExercise.get(s.exercise_name);
+      if (
+        !current ||
+        s.weight > current.weight ||
+        (s.weight === current.weight && s.reps > current.reps)
+      ) {
+        bestByExercise.set(s.exercise_name, { weight: s.weight, reps: s.reps });
+      }
+    }
+
+    for (const ex of workout.exercises) {
+      const best = bestByExercise.get(ex.name);
+      if (!best || best.weight <= 0) continue;
+      const prevMax =
+        ex.last_sets && ex.last_sets.length > 0
+          ? Math.max(...ex.last_sets.map((ls) => ls.weight))
+          : ex.last_weight ?? 0;
+      if (prevMax > 0 && best.weight > prevMax) {
+        prs.push({
+          exerciseName: ex.name,
+          value: `${formatKg(best.weight)} × ${best.reps}`,
+        });
+      }
+    }
+
+    return prs.slice(0, 4);
+  };
+
   const handleFinishSession = async () => {
     if (!activeSession) return;
     if (activeSession.sets.length === 0) {
       if (!window.confirm('Aucune série enregistrée. Annuler cette séance ?')) return;
       setBusy(true);
       try {
-        await api.deleteSession(activeSession.id);
+        try {
+          if (!navigator.onLine) {
+            throw new TypeError('Offline');
+          }
+          await api.deleteSession(activeSession.id);
+        } catch (err) {
+          if (isNetworkError(err)) {
+            enqueueOfflineRequest({
+              method: 'DELETE',
+              url: `/api/sessions/${activeSession.id}`,
+              label: `Annulation séance — ${activeSession.workout_name}`,
+            });
+          } else {
+            throw err;
+          }
+        }
         onSessionChange(null);
         onRestTimerChange(null);
       } finally {
@@ -297,19 +476,51 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
       const snapshotSetsCount = activeSession.sets.length;
       const snapshotAvgRest = activeSessionAvgRest;
       const snapshotTonnage = activeSession.total_tonnage || 0;
+      const sessionPRs = computeSessionPRs(activeSession, currentWorkout);
+      const finishedAtIso = new Date().toISOString();
 
-      const finished = await api.finishSession(activeSession.id);
-      onSessionChange(null);
-      onRestTimerChange(null);
-      setFinishedSummary({
-        workoutName: finished.workout_name || snapshotWorkoutName,
-        durationSeconds: finished.duration_seconds || snapshotDuration,
-        totalTonnage: finished.total_tonnage ?? snapshotTonnage,
-        setsCount: snapshotSetsCount,
-        avgRestSeconds: finished.avg_rest_seconds || snapshotAvgRest,
-        pointsEstimate: 25,
-      });
-      await onSessionFinished();
+      try {
+        if (!navigator.onLine) {
+          throw new TypeError('Offline');
+        }
+        const finished = await api.finishSession(activeSession.id);
+        onSessionChange(null);
+        onRestTimerChange(null);
+        setFinishedSummary({
+          workoutName: finished.workout_name || snapshotWorkoutName,
+          durationSeconds: finished.duration_seconds || snapshotDuration,
+          totalTonnage: finished.total_tonnage ?? snapshotTonnage,
+          setsCount: snapshotSetsCount,
+          avgRestSeconds: finished.avg_rest_seconds || snapshotAvgRest,
+          pointsEstimate: 25,
+          date: finished.finished_at || finishedAtIso,
+          prs: sessionPRs,
+        });
+        await onSessionFinished();
+      } catch (err) {
+        if (isNetworkError(err)) {
+          enqueueOfflineRequest({
+            method: 'PUT',
+            url: `/api/sessions/${activeSession.id}`,
+            body: { finish: true },
+            label: `Fin de séance — ${snapshotWorkoutName}`,
+          });
+          onSessionChange(null);
+          onRestTimerChange(null);
+          setFinishedSummary({
+            workoutName: snapshotWorkoutName,
+            durationSeconds: snapshotDuration,
+            totalTonnage: snapshotTonnage,
+            setsCount: snapshotSetsCount,
+            avgRestSeconds: snapshotAvgRest,
+            pointsEstimate: 25,
+            date: finishedAtIso,
+            prs: sessionPRs,
+          });
+        } else {
+          throw err;
+        }
+      }
     } finally {
       setBusy(false);
     }
@@ -331,29 +542,66 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
       ? Math.max(1, Math.round((Date.now() - restTimer.startedAt) / 1000))
       : null;
 
-    setBusy(true);
-    try {
-      const { set: createdSet, session: updatedSession } = await api.logSet(activeSession.id, {
-        workout_exercise_id: ex.id,
-        exercise_name: ex.name,
-        equipment_type: ex.equipment_type,
-        set_number: setNumber,
-        weight,
-        reps,
-        target_rest_seconds: ex.target_rest_seconds,
-        actual_rest_seconds: actualRestSeconds,
-      });
+    const setPayload = {
+      workout_exercise_id: ex.id,
+      exercise_name: ex.name,
+      equipment_type: ex.equipment_type,
+      set_number: setNumber,
+      weight,
+      reps,
+      target_rest_seconds: ex.target_rest_seconds,
+      actual_rest_seconds: actualRestSeconds,
+    };
 
-      onSessionChange({
-        ...updatedSession,
-        sets: [...activeSession.sets, createdSet],
-      });
-
+    const startRestTimer = () => {
+      const now = Date.now();
       onRestTimerChange({
-        startedAt: Date.now(),
+        startedAt: now,
         targetSeconds: ex.target_rest_seconds,
+        endAt: now + ex.target_rest_seconds * 1000,
         exerciseName: ex.name,
       });
+    };
+
+    setBusy(true);
+    try {
+      try {
+        if (!navigator.onLine) {
+          throw new TypeError('Offline');
+        }
+        const { set: createdSet, session: updatedSession } = await api.logSet(activeSession.id, setPayload);
+        onSessionChange({
+          ...updatedSession,
+          sets: [...activeSession.sets, createdSet],
+        });
+        startRestTimer();
+      } catch (err) {
+        if (isNetworkError(err)) {
+          enqueueOfflineRequest({
+            method: 'POST',
+            url: `/api/sessions/${activeSession.id}/sets`,
+            body: setPayload,
+            label: `Série ${setNumber} — ${ex.name} (${formatKg(weight)} × ${reps})`,
+          });
+
+          const optimisticSet: SessionSet = {
+            id: -Date.now(),
+            session_id: activeSession.id,
+            ...setPayload,
+            completed_at: new Date().toISOString(),
+          };
+          const nextSets = [...activeSession.sets, optimisticSet];
+          const nextTonnage = nextSets.reduce((sum, s) => sum + s.weight * s.reps, 0);
+          onSessionChange({
+            ...activeSession,
+            total_tonnage: nextTonnage,
+            sets: nextSets,
+          });
+          startRestTimer();
+        } else {
+          throw err;
+        }
+      }
     } finally {
       setBusy(false);
     }
@@ -361,9 +609,42 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
 
   const handleDeleteSet = async (setId: number) => {
     if (!activeSession) return;
-    await api.deleteSet(setId);
-    const refreshed = await api.getActiveSession();
-    onSessionChange(refreshed);
+    if (setId < 0) {
+      const nextSets = activeSession.sets.filter((s) => s.id !== setId);
+      const nextTonnage = nextSets.reduce((sum, s) => sum + s.weight * s.reps, 0);
+      onSessionChange({
+        ...activeSession,
+        total_tonnage: nextTonnage,
+        sets: nextSets,
+      });
+      return;
+    }
+
+    try {
+      if (!navigator.onLine) {
+        throw new TypeError('Offline');
+      }
+      await api.deleteSet(setId);
+      const refreshed = await api.getActiveSession();
+      onSessionChange(refreshed);
+    } catch (err) {
+      if (isNetworkError(err)) {
+        enqueueOfflineRequest({
+          method: 'DELETE',
+          url: `/api/session-sets/${setId}`,
+          label: `Suppression série #${setId}`,
+        });
+        const nextSets = activeSession.sets.filter((s) => s.id !== setId);
+        const nextTonnage = nextSets.reduce((sum, s) => sum + s.weight * s.reps, 0);
+        onSessionChange({
+          ...activeSession,
+          total_tonnage: nextTonnage,
+          sets: nextSets,
+        });
+      } else {
+        throw err;
+      }
+    }
   };
 
   const openAddForm = () => {
@@ -487,6 +768,56 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
 
   return (
     <div className="flex flex-col gap-4 pb-6">
+      {/* Offline Garage Mode Status Banner */}
+      {(!isOnline || pendingCount > 0) && (
+        <section
+          role="status"
+          aria-live="polite"
+          className={`flex items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 ${
+            !isOnline
+              ? 'border-warning/60 bg-warning-container/80 text-on-warning-container'
+              : 'border-primary/50 bg-primary-container/80 text-on-primary-container'
+          }`}
+        >
+          <div className="flex min-w-0 items-start gap-2.5">
+            {!isOnline ? (
+              <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+            ) : (
+              <CloudUpload className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+            )}
+            <div className="min-w-0 text-xs leading-snug">
+              {!isOnline ? (
+                <p className="font-body font-medium">
+                  Mode hors-ligne (Garage) — tes séries sont sauvegardées localement et seront synchronisées dès le
+                  retour du réseau.
+                  {pendingCount > 0 && (
+                    <span className="ml-1.5 inline-flex items-center rounded-full border border-warning/40 bg-surface/60 px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums">
+                      {pendingCount} en attente
+                    </span>
+                  )}
+                </p>
+              ) : (
+                <p className="font-body font-medium">
+                  Synchronisation de {pendingCount} {pendingCount > 1 ? 'actions' : 'action'} en attente...
+                </p>
+              )}
+            </div>
+          </div>
+
+          {isOnline && pendingCount > 0 && (
+            <button
+              type="button"
+              onClick={() => void syncNow()}
+              disabled={isSyncing}
+              className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-xl bg-primary px-3 font-label text-xs font-semibold text-on-primary transition hover:bg-primary-70 active:scale-95 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+              <span>Synchroniser</span>
+            </button>
+          )}
+        </section>
+      )}
+
       {/* Coach Messages Card (Bidirectional Coach Chat — Mobile PWA & PC) */}
       {myCoach?.coach && (
         <section className="rounded-2xl border border-secondary/40 bg-secondary-container/40 p-3.5">
@@ -607,48 +938,88 @@ export const WorkoutsView: React.FC<WorkoutsViewProps> = ({
             </button>
           </div>
 
-          {/* Sticky Floating Rest Timer Banner (Stitch primary-container style) */}
+          {/* Sticky Floating Rest Timer Banner (Timestamp-accurate + -15s/+15s + Sound/Vibration toggle) */}
           {restTimer && (
             <section
               aria-label="Chronomètre de repos"
-              className={`flex items-center justify-between gap-2 rounded-2xl border p-3.5 ${
+              className={`flex flex-col gap-2.5 rounded-2xl border p-3.5 ${
                 restOvertime
                   ? 'border-warning bg-warning-container'
                   : 'border-primary bg-primary-container'
               }`}
             >
-              <div className="flex flex-col gap-0.5">
-                <div
-                  className={`flex items-center gap-1.5 font-label text-xs font-semibold ${
-                    restOvertime ? 'text-on-warning-container' : 'text-on-primary-container'
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex flex-col gap-0.5">
+                  <div
+                    className={`flex items-center gap-1.5 font-label text-xs font-semibold ${
+                      restOvertime ? 'text-on-warning-container' : 'text-on-primary-container'
+                    }`}
+                  >
+                    <Timer className="h-4 w-4" />
+                    <span>
+                      {restOvertime
+                        ? `Repos terminé (+${restOvertimeSeconds}s)`
+                        : 'Repos restant :'}
+                    </span>
+                  </div>
+                  <div className="font-mono text-2xl font-bold tracking-tight text-on-surface tabular-nums">
+                    {restOvertime ? `+${formatDuration(restOvertimeSeconds)}` : formatDuration(restRemainingSeconds)}{' '}
+                    <span className="text-sm font-semibold text-on-surface-variant">
+                      ({formatDuration(restElapsedSeconds)} / {formatDuration(restTimer.targetSeconds)})
+                    </span>
+                  </div>
+                  <span className="font-mono text-xs font-semibold text-on-primary-container tabular-nums">
+                    Moy. séance : {formatRestShort(activeSessionAvgRest)}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={toggleRestSound}
+                  aria-pressed={restSoundEnabled}
+                  aria-label={restSoundEnabled ? 'Désactiver le son et la vibration' : 'Activer le son et la vibration'}
+                  title={restSoundEnabled ? 'Son & vibration activés' : 'Son & vibration coupés'}
+                  className={`inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border px-2.5 font-label text-[11px] font-semibold transition active:scale-95 ${
+                    restSoundEnabled
+                      ? 'border-primary/40 bg-surface/70 text-on-surface'
+                      : 'border-outline bg-surface/40 text-on-surface-variant'
                   }`}
                 >
-                  <Timer className="h-4 w-4" />
-                  <span>
-                    {restOvertime
-                      ? `Temps dépassé (+${restElapsedSeconds - restTimer.targetSeconds}s)`
-                      : 'Temps de repos réel :'}
-                  </span>
-                </div>
-                <div className="font-mono text-2xl font-bold tracking-tight text-on-surface tabular-nums">
-                  {formatDuration(restElapsedSeconds)}{' '}
-                  <span className="text-base text-on-surface-variant">
-                    / {formatDuration(restTimer.targetSeconds)}
-                  </span>
-                </div>
-                <span className="font-mono text-xs font-semibold text-on-primary-container tabular-nums">
-                  Moy. séance : {formatRestShort(activeSessionAvgRest)}
-                </span>
+                  {restSoundEnabled ? (
+                    <Volume2 className="h-3.5 w-3.5 text-primary" />
+                  ) : (
+                    <VolumeX className="h-3.5 w-3.5 text-on-surface-variant" />
+                  )}
+                  <span>{restSoundEnabled ? 'Son ON' : 'Muet'}</span>
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => onRestTimerChange(null)}
-                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-xl bg-primary px-3.5 font-label text-sm font-semibold text-on-primary transition hover:bg-primary-70 active:scale-95"
-              >
-                <span>Passer</span>
-                <SkipForward className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleAdjustRestTimer(-15)}
+                  aria-label="Retirer 15 secondes de repos"
+                  className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl border border-outline bg-surface/75 px-3 font-mono text-xs font-bold text-on-surface transition hover:border-primary active:scale-95"
+                >
+                  -15s
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAdjustRestTimer(15)}
+                  aria-label="Ajouter 15 secondes de repos"
+                  className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl border border-outline bg-surface/75 px-3 font-mono text-xs font-bold text-on-surface transition hover:border-primary active:scale-95"
+                >
+                  +15s
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRestTimerChange(null)}
+                  className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1 rounded-xl bg-primary px-3.5 font-label text-xs font-semibold text-on-primary transition hover:bg-primary-70 active:scale-95"
+                >
+                  <span>Passer</span>
+                  <SkipForward className="h-4 w-4" />
+                </button>
+              </div>
             </section>
           )}
         </div>

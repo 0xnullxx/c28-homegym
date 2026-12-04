@@ -8,6 +8,11 @@ import {
   type UserPlan,
 } from './auth.js';
 import { db } from './db.js';
+import {
+  recordPromoRedemption,
+  validatePromoCodeForPlan,
+  type PromoCodeRow,
+} from './promoCodes.js';
 
 export interface PlanConfigEntry {
   label: string;
@@ -140,28 +145,9 @@ export function getPlanCapabilities(plan: UserPlan, role: string): PlanCapabilit
   };
 }
 
-export const PROMO_CODES: Record<string, { code: string; discount_pct: number; label: string }> = {
-  BIENVENUE10: {
-    code: 'BIENVENUE10',
-    discount_pct: 10,
-    label: 'Offre de bienvenue (−10 %)',
-  },
-  ADMINLOANN100: {
-    code: 'ADMINLOANN100',
-    discount_pct: 100,
-    label: 'Accès offert (−100 %)',
-  },
-};
-
 function getPlanPrice(plan: 'pro' | 'coach_pro', interval: 'monthly' | 'annual'): number {
   if (plan === 'pro') return interval === 'annual' ? 45.0 : 4.99;
   return interval === 'annual' ? 179.0 : 19.99;
-}
-
-export function resolvePromoCode(rawCode?: string) {
-  const key = String(rawCode || '').trim().toUpperCase();
-  if (!key) return null;
-  return PROMO_CODES[key] ?? null;
 }
 
 export const billingRouter = Router();
@@ -200,12 +186,13 @@ billingRouter.post('/validate-promo', (req: AuthedRequest, res: Response) => {
     plan?: 'pro' | 'coach_pro';
     interval?: 'monthly' | 'annual';
   };
-  const promo = resolvePromoCode(code);
-  if (!promo) {
-    res.status(404).json({ error: 'Code promo invalide ou expiré.' });
+  const safePlan = plan === 'coach_pro' ? 'coach_pro' : 'pro';
+  const validation = validatePromoCodeForPlan(code || '', safePlan);
+  if (!validation.valid) {
+    res.status(validation.status).json({ error: validation.error });
     return;
   }
-  const safePlan = plan === 'coach_pro' ? 'coach_pro' : 'pro';
+  const promo = validation.promo;
   const safeInterval = interval === 'annual' ? 'annual' : 'monthly';
   const originalPrice = getPlanPrice(safePlan, safeInterval);
   const discountAmount = Math.round(originalPrice * (promo.discount_pct / 100) * 100) / 100;
@@ -240,7 +227,16 @@ billingRouter.post('/checkout', async (req: AuthedRequest, res: Response) => {
     return;
   }
 
-  const promo = resolvePromoCode(body.promo_code);
+  let promo: PromoCodeRow | null = null;
+  if (typeof body.promo_code === 'string' && body.promo_code.trim()) {
+    const validation = validatePromoCodeForPlan(body.promo_code, requestedPlan);
+    if (!validation.valid) {
+      res.status(validation.status).json({ error: validation.error });
+      return;
+    }
+    promo = validation.promo;
+  }
+
   const originalPrice = getPlanPrice(requestedPlan, interval);
   const finalPrice = promo
     ? Math.max(0, Math.round(originalPrice * (1 - promo.discount_pct / 100) * 100) / 100)
@@ -257,6 +253,7 @@ billingRouter.post('/checkout', async (req: AuthedRequest, res: Response) => {
         db.prepare('UPDATE users SET coach_code = ? WHERE id = ?').run(generateCoachCode(userId), userId);
       }
     }
+    recordPromoRedemption(promo.id, userId, requestedPlan, promo.discount_pct);
     const updatedUser = getSafeUserById(userId);
     res.json({
       mode: 'promo_free',

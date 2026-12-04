@@ -12,6 +12,7 @@ import {
   type UserRole,
 } from './auth.js';
 import { computeUserRank, RANK_TIERS } from './scoring.js';
+import { promoAdminRouter } from './promoCodes.js';
 
 export const adminRouter = Router();
 
@@ -54,6 +55,7 @@ export function recordAuditLog(adminId: number, adminName: string, action: strin
 
 // All routes in adminRouter require admin role
 adminRouter.use(requireRole('admin'));
+adminRouter.use('/promos', promoAdminRouter);
 
 adminRouter.get('/overview', (_req: AuthedRequest, res) => {
   const users = db

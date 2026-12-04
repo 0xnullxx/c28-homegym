@@ -42,6 +42,7 @@ const LandingPage = lazy(() =>
 const BillingModal = lazy(() =>
   import('./components/BillingModal').then((m) => ({ default: m.BillingModal }))
 );
+import { FirstDayWizardModal, getOnboardingDoneKey } from './components/FirstDayWizardModal';
 
 const LazyFallback = (
   <div className="flex flex-col items-center justify-center gap-3 py-24 text-on-surface-variant">
@@ -106,6 +107,8 @@ export const App: React.FC = () => {
   const [authChecking, setAuthChecking] = useState(true);
   const [authScreenMode, setAuthScreenMode] = useState<'landing' | 'login' | 'register'>('landing');
   const [showBillingModal, setShowBillingModal] = useState(false);
+  const [showFirstDayWizard, setShowFirstDayWizard] = useState(false);
+  const [initialDataLoaded, setInitialDataLoaded] = useState(false);
 
   const [mobileTab, setMobileTab] = useState<TabId>('workouts');
   const [desktopTab, setDesktopTab] = useState<DesktopTabId>('dashboard');
@@ -202,6 +205,7 @@ export const App: React.FC = () => {
       setMyCoach(coachInfo);
       setBillingStatus(billing);
       setOfflineError(false);
+      setInitialDataLoaded(true);
     } catch {
       setOfflineError(true);
     } finally {
@@ -231,6 +235,30 @@ export const App: React.FC = () => {
       loadAll();
     }
   }, [user, loadAll]);
+
+  useEffect(() => {
+    if (!user || !initialDataLoaded) return;
+    if (workouts.length > 0) return;
+    try {
+      const done = localStorage.getItem(getOnboardingDoneKey(user.id));
+      if (!done) {
+        setShowFirstDayWizard(true);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [user, initialDataLoaded, workouts.length]);
+
+  const handleCloseFirstDayWizard = () => {
+    if (user) {
+      try {
+        localStorage.setItem(getOnboardingDoneKey(user.id), '1');
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    setShowFirstDayWizard(false);
+  };
 
   const weeklySessionsCount = useMemo(() => {
     const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
@@ -265,6 +293,8 @@ export const App: React.FC = () => {
 
   const handleLoggedOut = () => {
     setUser(null);
+    setInitialDataLoaded(false);
+    setShowFirstDayWizard(false);
     setActiveSession(null);
     setRestTimer(null);
     setEquipment([]);
@@ -497,6 +527,22 @@ export const App: React.FC = () => {
                 }}
               />
             )}
+
+            <FirstDayWizardModal
+              open={showFirstDayWizard}
+              username={user.username}
+              onClose={handleCloseFirstDayWizard}
+              onCompleted={async () => {
+                if (user) {
+                  try {
+                    localStorage.setItem(getOnboardingDoneKey(user.id), '1');
+                  } catch {
+                    // Ignore storage errors
+                  }
+                }
+                await loadAll();
+              }}
+            />
           </Suspense>
         )}
       </DesktopShell>
@@ -691,6 +737,22 @@ export const App: React.FC = () => {
                 />
               </Suspense>
             )}
+
+            <FirstDayWizardModal
+              open={showFirstDayWizard}
+              username={user.username}
+              onClose={handleCloseFirstDayWizard}
+              onCompleted={async () => {
+                if (user) {
+                  try {
+                    localStorage.setItem(getOnboardingDoneKey(user.id), '1');
+                  } catch {
+                    // Ignore storage errors
+                  }
+                }
+                await loadAll();
+              }}
+            />
           </>
         )}
       </main>
